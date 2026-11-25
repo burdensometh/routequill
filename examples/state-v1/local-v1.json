@@ -1,0 +1,1 @@
+{"version":1,"router":"A","incarnation":2,"links":[{"peer":"B","cost":10,"enabled":true},{"peer":"C","cost":10,"enabled":true}],"prefixes":[{"network":"192.0.2.0/24","cost":0}]}

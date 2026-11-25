@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "name": "disable B to D and await installed routes",
+      "router": "B",
+      "change": {"action": "down", "peer": "D"},
+      "await": true
+    },
+    {
+      "name": "verify alternate path from A to D",
+      "verify": {
+        "version": 1,
+        "probes": [
+          {
+            "name": "alternate-via-C",
+            "start": "A",
+            "flow": {
+              "source": "192.0.2.10",
+              "destination": "198.51.100.7",
+              "source_port": 12000,
+              "destination_port": 33434,
+              "protocol": 17
+            },
+            "limit": 8,
+            "outcome": "delivered",
+            "terminal": "D",
+            "first_hop": "C"
+          }
+        ]
+      }
+    }
+  ]
+}

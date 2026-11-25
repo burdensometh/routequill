@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "hello_ms": 60,
+  "hold_ms": 360,
+  "refresh_ms": 1800,
+  "lifetime_ms": 7200,
+  "routers": [
+    {"id": "A", "prefixes": [{"network": "192.0.2.0/24", "cost": 0}]},
+    {"id": "B", "prefixes": [{"network": "198.51.0.0/16", "cost": 0}]},
+    {"id": "C", "prefixes": []},
+    {"id": "D", "prefixes": [{"network": "198.51.100.0/24", "cost": 0}, {"network": "2001:db8:5::/64", "cost": 0}]}
+  ],
+  "links": [
+    {"a": "A", "b": "B", "a_to_b": 10, "b_to_a": 10},
+    {"a": "A", "b": "C", "a_to_b": 10, "b_to_a": 10},
+    {"a": "B", "b": "D", "a_to_b": 10, "b_to_a": 10},
+    {"a": "C", "b": "D", "a_to_b": 10, "b_to_a": 10}
+  ]
+}
