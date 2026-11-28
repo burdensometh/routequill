@@ -125,6 +125,8 @@ type LocalChange struct {
 func stageChange(s *LocalState, e LocalChange) (*LocalState, bool, error) {
 	next := s.clone()
 	switch e.Action {
+	case "pause", "resume":
+		return nil, false, fmt.Errorf("%s is a session action and not part of local topology", e.Action)
 	case "up", "down", "cost":
 		idx := slices.IndexFunc(next.Links, func(l LocalLink) bool { return l.Peer == e.Peer })
 		if idx < 0 {

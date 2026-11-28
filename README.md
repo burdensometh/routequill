@@ -35,6 +35,8 @@ bin/routequill ctl -fabric /tmp/rq-lab -router A probe 198.51.100.7 12010
 bin/routequill ctl -fabric /tmp/rq-lab -router B link D down
 bin/routequill ctl -fabric /tmp/rq-lab -router B link D cost 35
 bin/routequill ctl -fabric /tmp/rq-lab -router B link D up
+bin/routequill ctl -fabric /tmp/rq-lab -router A link B pause
+bin/routequill ctl -fabric /tmp/rq-lab -router A link B resume
 bin/routequill ctl -fabric /tmp/rq-lab -router D withdraw 198.51.100.0/24
 bin/routequill ctl -fabric /tmp/rq-lab -router D announce 198.51.100.0/24 2
 ```
@@ -43,11 +45,12 @@ bin/routequill ctl -fabric /tmp/rq-lab -router D announce 198.51.100.0/24 2
 
 A `lab await` result requires all configured members to have active source vectors, locally installed views and the same graph and prefix contents for consecutive observations. Individual metadata revisions may continue to advance as neighbors refresh. `lab verify FILE` reads a v1 set of explicit flow expectations. `lab run FILE` accepts a v1 ordered scenario whose steps apply local changes, wait for convergence or run such expectations. A failed step reports the completed prefix of the scenario. Local operations are intentional durable changes, so start a fresh state directory for a repeatable run. `ctl verify FILE` checks only one node's specified flows and records its most recent result.
 
-`examples/disable-branch-v1.json` runs the link-down step against a fresh diamond. `examples/state-v1/` contains a captured v1 sample from a complete diamond run, ready for `inspect state` and journal replay.
+`examples/disable-branch-v1.json` runs the link-down step against a fresh diamond. `examples/retention-reconnect-v1.json` pauses and resumes greetings from A to B within the retention window. `examples/state-v1/` contains a captured v1 sample from a complete diamond run, ready for `inspect state` and journal replay.
 
 ## Route and compatibility contracts
 
 - A greeting updates a configured local neighbor session, and older incarnations or duplicate greetings do not extend it. Relayed advertisements identify the session of their immediate sender. A source publishes a complete adjacency and prefix set indexed by its own incarnation and sequence. Duplicate contents do not create another revision at that version. Source rotation and expiry retain high watermarks, so a delayed old advertisement cannot resurrect a route.
+- An optional `retention_ms` on a live adjacency gives that edge a planned-reconnect retention period. `link PEER pause` stops the local node from refreshing a peer session from its greetings, so an already-established adjacency lapses into a retained state instead of going down. Throughout retention the edge stays in the graph, installed paths keep delivering, and each probe hop over it is marked `retained`; `status` reports the retained peers under `retention.active`. If the peer does not reconfirm before `retention_ms` passes, the edge is withdrawn and the alternate path takes over. An explicit break ends retention at once: a disabled/withdrawn link never enters retention, and a fresh advertisement from a reachable peer that no longer claims the pair drops it immediately. `link PEER resume` restores the greeting exchange and clears the retained state without forcing a new session; it never re-enables a link held down by an explicit `down`.
 - A graph edge exists only after both live origins claim the neighbor pair. Costs remain directed. SPF uses positive costs and keeps all equal-cost predecessor and first-hop relations. Prefix selection compares path cost plus announcement cost within the same graph view, preferring an exact local origin. Longer prefixes win during lookup. A deterministic v1 order and flow hash select a next hop from each installed ECMP vector.
 - A node calculates on a pinned graph. An obsolete result cannot publish for a newer input. FIB publication atomically replaces a complete durable image, then exposes it to readers. Each probe hop uses one installed snapshot. Other routers may still be on different generations during convergence.
 - Persistent input consists of `local-v1.json` for persistent local operations and incarnation, `events-v1.jsonl` for accepted/expired source events, and `checkpoint-v1.json` for the confirmed byte/index boundary and high-water vector. `fib-v1.json` holds a complete installed image, route differences, prefix groups and digest. On startup the node recovers the confirmed prefix and removes an unconfirmed tail before accepting new events.
@@ -57,7 +60,7 @@ A `lab await` result requires all configured members to have active source vecto
 
 | Package | Entry points |
 | --- | --- |
-| `neighbor` | `Load`, `ReceiveHello`, `AdvanceTime`, `OpenFabric` manage local config, sessions and framed Unix datagrams |
+| `neighbor` | `Load`, `ReceiveHello`, `AdvanceTime`, `OpenFabric`, `SetPaused`, `BreakRetention` manage local config, sessions, planned-reconnect retention and framed Unix datagrams |
 | `lsdb` | `ApplyOrigin`, `Expire`, `Snapshot`, `ReplayV1` implement confirmed source state and immutable graph views |
 | `spf` | `Calculate`, `ExplainPath`, `ExplainProof` implement shortest paths and ECMP evidence |
 | `route` | `Select`, `ExplainPrefix` implement prefix selection independently of the installed table |

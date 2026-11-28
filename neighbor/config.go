@@ -66,13 +66,14 @@ type Link struct {
 }
 
 type Config struct {
-	Version    int      `json:"version"`
-	HelloMS    int      `json:"hello_ms"`
-	HoldMS     int      `json:"hold_ms"`
-	RefreshMS  int      `json:"refresh_ms"`
-	LifetimeMS int      `json:"lifetime_ms"`
-	Routers    []Router `json:"routers"`
-	Links      []Link   `json:"links"`
+	Version     int      `json:"version"`
+	HelloMS     int      `json:"hello_ms"`
+	HoldMS      int      `json:"hold_ms"`
+	RetentionMS int      `json:"retention_ms,omitempty"`
+	RefreshMS   int      `json:"refresh_ms"`
+	LifetimeMS  int      `json:"lifetime_ms"`
+	Routers     []Router `json:"routers"`
+	Links       []Link   `json:"links"`
 }
 
 func Load(path string) (Config, error) {
@@ -97,6 +98,9 @@ func (c Config) Validate() error {
 	}
 	if c.HelloMS < 20 || c.HelloMS > 10_000 || c.HoldMS < 3*c.HelloMS || c.HoldMS > 60_000 {
 		return fmt.Errorf("hold_ms must cover at least three valid hello intervals")
+	}
+	if c.RetentionMS != 0 && (c.RetentionMS < c.HoldMS || c.RetentionMS > 600_000) {
+		return fmt.Errorf("retention_ms must be zero or between hold_ms and 600000")
 	}
 	if c.RefreshMS < c.HelloMS || c.RefreshMS > 1_200_000 ||
 		c.LifetimeMS < 3*c.RefreshMS || c.LifetimeMS > 3_600_000 {
@@ -163,6 +167,9 @@ func (c Config) Adjacent(id RouterID) map[RouterID]uint32 {
 
 func (c Config) HelloEvery() time.Duration { return time.Duration(c.HelloMS) * time.Millisecond }
 func (c Config) HoldFor() time.Duration    { return time.Duration(c.HoldMS) * time.Millisecond }
+func (c Config) RetentionFor() time.Duration {
+	return time.Duration(c.RetentionMS) * time.Millisecond
+}
 func (c Config) RefreshEvery() time.Duration {
 	return time.Duration(c.RefreshMS) * time.Millisecond
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"routequill/lsdb"
@@ -105,6 +106,12 @@ func (n *Node) OnEvent(p neighbor.Packet, now time.Time) error {
 	defer n.copySync()
 	switch p.Kind {
 	case neighbor.Greeting:
+		if session, ok := n.links.Session(p.From); ok && !n.links.AcceptsGreetings(session) {
+			// Planned-greeting pause: the remote hello stream is treated as
+			// suppressed locally, so this session is not refreshed and lapses
+			// into retention on schedule while link-state traffic still flows.
+			return nil
+		}
 		var h neighbor.Hello
 		if err := neighbor.DecodeJSON(bytes.NewReader(p.Body), 512, &h); err != nil {
 			return err
@@ -114,6 +121,9 @@ func (n *Node) OnEvent(p neighbor.Packet, now time.Time) error {
 			return err
 		}
 		n.dirtyLocal = n.dirtyLocal || change.GraphChanged()
+		if change.RetentionChanged() {
+			n.noteRetention(change, false)
+		}
 		if change.After.Up && change.After.Generation != change.Before.Generation {
 			n.inventory(p.From)
 		}
@@ -150,6 +160,9 @@ func (n *Node) OnEvent(p neighbor.Packet, now time.Time) error {
 		}
 		if rec.Disposition == lsdb.Accepted {
 			n.flood(e, p.From, now)
+			if n.breakOnExplicitLinkDown(e.Advertisement) {
+				n.dirtyLocal = true
+			}
 		}
 		if rec.Warning != "" {
 			n.noteError(errors.New(rec.Warning))
@@ -158,6 +171,37 @@ func (n *Node) OnEvent(p neighbor.Packet, now time.Time) error {
 	default:
 		return fmt.Errorf("unknown control-plane event")
 	}
+}
+
+// breakOnExplicitLinkDown ends retention early when the peer's accepted
+// advertisement explicitly reports the adjacency gone. A retained session is
+// held only on the assumption that the peer is briefly unreachable; if the peer
+// is in fact reachable and has deliberately withdrawn the link, waiting out the
+// retention window would keep forwarding over an edge the peer no longer backs.
+//
+// Two things keep this from breaking the planned-reconnect case. A paused
+// greeting stream never clears the adjacency by itself, so only an omitted link
+// triggers it. And the omission must come from the same peer incarnation the
+// retained session recorded: a restarted peer publishes a fresh incarnation
+// whose first advertisement has no links yet, which is a reconnect in progress,
+// not an explicit break.
+func (n *Node) breakOnExplicitLinkDown(ad lsdb.Advertisement) bool {
+	_, claimed := slices.BinarySearchFunc(ad.Links, n.id, func(l lsdb.Adjacency, id neighbor.RouterID) int {
+		return orderID(l.Peer, id)
+	})
+	if claimed {
+		return false
+	}
+	session, ok := n.links.Session(ad.Origin)
+	if !ok || !session.InRetention() || ad.Version.Incarnation != session.Incarnation {
+		return false
+	}
+	change, ok := n.links.BreakRetention(ad.Origin)
+	if !ok {
+		return false
+	}
+	n.noteRetention(change, true)
+	return true
 }
 
 func (n *Node) checkScope(a lsdb.Advertisement) error {
@@ -209,10 +253,11 @@ func (n *Node) publishOrigin(now time.Time) (lsdb.Receipt, error) {
 }
 
 type ActionReceipt struct {
-	Changed    bool          `json:"changed"`
-	Advertised bool          `json:"advertised"`
-	Revision   lsdb.Revision `json:"revision"`
-	Warning    string        `json:"warning,omitempty"`
+	Changed    bool              `json:"changed"`
+	Advertised bool              `json:"advertised"`
+	Revision   lsdb.Revision     `json:"revision"`
+	Session    *neighbor.Session `json:"session,omitempty"`
+	Warning    string            `json:"warning,omitempty"`
 }
 
 type actionRequest struct {
@@ -249,6 +294,9 @@ func (n *Node) Change(ctx context.Context, c LocalChange) (ActionReceipt, error)
 }
 
 func (n *Node) mutate(change LocalChange, now time.Time) (ActionReceipt, error) {
+	if change.Action == "pause" || change.Action == "resume" {
+		return n.mutateSession(change)
+	}
 	old := n.local.Load()
 	next, changed, err := stageChange(old, change)
 	if err != nil {
@@ -289,4 +337,33 @@ func (n *Node) mutate(change LocalChange, now time.Time) (ActionReceipt, error) 
 		}
 	}
 	return out, nil
+}
+
+// mutateSession pauses or resumes planned greetings to one peer. Pausing is a
+// transient experiment rather than a persistent topology edit, so it is not
+// written to local-v1.json: a restart must not silently keep a peer's
+// greetings suppressed. The published adjacency is left untouched while
+// paused; only the retained expiry, once it lapses, withdraws the edge.
+func (n *Node) mutateSession(change LocalChange) (ActionReceipt, error) {
+	if change.Peer == "" {
+		return ActionReceipt{}, fmt.Errorf("%s requires an adjacent peer", change.Action)
+	}
+	pause := change.Action == "pause"
+	var session neighbor.Session
+	changed := false
+	if old, ok := n.links.Session(change.Peer); ok {
+		changed = old.Paused != pause
+	}
+	value, err := n.links.SetPaused(change.Peer, pause)
+	if err != nil {
+		return ActionReceipt{}, err
+	}
+	session = value.After
+	if !pause {
+		// A resumed peer hears a fresh greeting immediately; it then refreshes
+		// this session on the normal schedule. Resuming never re-enables an
+		// explicitly disabled link, so a still-active down keeps it down.
+		n.sendHellos()
+	}
+	return ActionReceipt{Changed: changed, Revision: n.db.Snapshot().Revision(), Session: &session}, nil
 }

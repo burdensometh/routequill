@@ -66,10 +66,11 @@ func (l *Lab) runStep(ctx context.Context, step LabStep, poll time.Duration, rou
 			return out, err
 		}
 		out.Receipt = &receipt
-		if receipt.Changed && !receipt.Advertised {
+		sessionOnly := step.Change.Action == "pause" || step.Change.Action == "resume"
+		if receipt.Changed && !receipt.Advertised && !sessionOnly {
 			return out, fmt.Errorf("local change saved but advertisement is pending: %s", receipt.Warning)
 		}
-		if step.Await && receipt.Changed {
+		if step.Await && receipt.Changed && !sessionOnly {
 			if err := l.awaitApply(ctx, step.Router, receipt.Revision.View, poll); err != nil {
 				return out, err
 			}
@@ -149,7 +150,7 @@ func (l *Lab) validateScenario(plan LabScenario) error {
 
 func (l *Lab) validateChange(id neighbor.RouterID, change LocalChange) error {
 	switch change.Action {
-	case "up", "down", "cost":
+	case "up", "down", "cost", "pause", "resume":
 		peers := l.adjacent[id]
 		if _, ok := peers[change.Peer]; !ok {
 			return fmt.Errorf("router %s has no adjacency to %s", id, change.Peer)

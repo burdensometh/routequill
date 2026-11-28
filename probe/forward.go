@@ -134,8 +134,14 @@ func (e *Engine) ForwardOne(from neighbor.RouterID, p Request) error {
 	}
 	hop := Hop{Router: e.id, Previous: from, Decision: pick}
 	if pick.NextHop != "" {
-		if session, ok := e.links.Session(pick.NextHop); ok && session.Up {
-			hop.Session = session.Generation
+		if session, ok := e.links.Session(pick.NextHop); ok {
+			if session.Up {
+				hop.Session = session.Generation
+			}
+			// A retained adjacency still carries the edge, so its path stays in
+			// service during a planned reconnect. The hop records that the
+			// next hop is running on borrowed time.
+			hop.Retained = session.InRetention()
 		}
 	}
 	p.Hops = append(p.Hops, hop)

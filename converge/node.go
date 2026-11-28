@@ -71,6 +71,14 @@ type Node struct {
 	lastInventory  time.Time
 	syncCounts     SyncView
 	worker         SchedulerView
+	retention      retentionCounts
+}
+
+type retentionCounts struct {
+	entries atomic.Uint64
+	renewed atomic.Uint64
+	expired atomic.Uint64
+	broken  atomic.Uint64
 }
 
 type computeResult struct {
@@ -142,7 +150,7 @@ func (n *Node) openResources(r neighbor.Router) error {
 		return err
 	}
 	n.local.Store(local)
-	n.links = neighbor.New(n.allowed[n.id], n.cfg.HoldFor())
+	n.links = neighbor.New(n.allowed[n.id], n.cfg.HoldFor(), n.cfg.RetentionFor())
 	for _, l := range local.Links {
 		n.links.SetCost(l.Peer, l.Cost)
 		n.links.SetEnabled(l.Peer, l.Enabled)
@@ -270,6 +278,9 @@ func (n *Node) cycle(now time.Time, ctx context.Context, live *sync.WaitGroup) {
 	n.sendHellos()
 	for _, change := range n.links.AdvanceTime(now) {
 		n.dirtyLocal = n.dirtyLocal || change.GraphChanged()
+		if change.RetentionChanged() {
+			n.noteRetention(change, false)
+		}
 	}
 	if n.dirtyLocal || now.Sub(n.lastAdvert) >= n.cfg.RefreshEvery() {
 		if _, err := n.publishOrigin(now); err != nil {
@@ -368,6 +379,22 @@ func (n *Node) install(result computeResult) {
 func (n *Node) publishSchedule() {
 	value := n.worker
 	n.schedule.Store(&value)
+}
+
+func (n *Node) noteRetention(change neighbor.Change, broken bool) {
+	switch {
+	case !change.Before.InRetention() && change.After.InRetention():
+		n.retention.entries.Add(1)
+	case change.Before.InRetention() && !change.After.InRetention():
+		switch {
+		case broken:
+			n.retention.broken.Add(1)
+		case change.After.Up:
+			n.retention.renewed.Add(1)
+		default:
+			n.retention.expired.Add(1)
+		}
+	}
 }
 
 func (n *Node) noteError(err error) {

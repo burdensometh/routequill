@@ -57,6 +57,15 @@ func (c *wireCounters) view() WireView {
 		SendErrors: c.sendErrors.Load(), InputErrors: c.inputErrors.Load()}
 }
 
+type RetentionView struct {
+	PeriodMS int64               `json:"period_ms"`
+	Active   []neighbor.RouterID `json:"active,omitempty"`
+	Entries  uint64              `json:"entries"`
+	Renewed  uint64              `json:"renewed"`
+	Expired  uint64              `json:"expired"`
+	Broken   uint64              `json:"broken"`
+}
+
 type Status struct {
 	Router           neighbor.RouterID  `json:"router"`
 	Incarnation      uint64             `json:"incarnation"`
@@ -68,6 +77,7 @@ type Status struct {
 	Settled          bool               `json:"settled"`
 	Scheduler        SchedulerView      `json:"scheduler"`
 	Wire             WireView           `json:"wire"`
+	Retention        RetentionView      `json:"retention"`
 	LastVerification *probe.CheckResult `json:"last_verification,omitempty"`
 }
 
@@ -83,10 +93,20 @@ func (n *Node) Status() Status {
 	if schedule := n.schedule.Load(); schedule != nil {
 		s = *schedule
 	}
+	neighbors := n.links.Sessions()
+	active := make([]neighbor.RouterID, 0, len(neighbors))
+	for _, link := range neighbors {
+		if link.InRetention() {
+			active = append(active, link.Peer)
+		}
+	}
 	return Status{
-		Router: n.id, Incarnation: n.local.Load().Incarnation, Neighbors: n.links.Sessions(),
+		Router: n.id, Incarnation: n.local.Load().Incarnation, Neighbors: neighbors,
 		Source: g.Revision(), Watermarks: g.Watermarks(), Installed: rec, InstalledRoutes: installed.Count(),
 		Settled: rec.Generation > 0 && rec.Source == g.Revision(), Scheduler: s, Wire: n.counters.view(),
+		Retention: RetentionView{PeriodMS: n.links.Retention().Milliseconds(), Active: active,
+			Entries: n.retention.entries.Load(), Renewed: n.retention.renewed.Load(),
+			Expired: n.retention.expired.Load(), Broken: n.retention.broken.Load()},
 		LastVerification: n.verification.Load(),
 	}
 }

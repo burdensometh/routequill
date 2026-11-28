@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "name": "pause greetings from A to B",
+      "router": "A",
+      "change": {"action": "pause", "peer": "B"}
+    },
+    {
+      "name": "resume greetings from A to B before retention lapses",
+      "router": "A",
+      "change": {"action": "resume", "peer": "B"},
+      "await": true
+    }
+  ]
+}

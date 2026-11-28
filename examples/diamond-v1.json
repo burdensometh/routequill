@@ -2,6 +2,7 @@
   "version": 1,
   "hello_ms": 60,
   "hold_ms": 360,
+  "retention_ms": 1200,
   "refresh_ms": 1800,
   "lifetime_ms": 7200,
   "routers": [

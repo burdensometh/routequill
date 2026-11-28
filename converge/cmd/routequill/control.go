@@ -107,14 +107,14 @@ func mutation(action string, args []string) (converge.LocalChange, error) {
 		}
 		c.Peer, c.Action = neighbor.RouterID(args[0]), args[1]
 		switch {
-		case len(args) == 2 && (c.Action == "up" || c.Action == "down"):
+		case len(args) == 2 && (c.Action == "up" || c.Action == "down" || c.Action == "pause" || c.Action == "resume"):
 			return c, nil
 		case len(args) == 3 && c.Action == "cost":
 			metric, err := strconv.ParseUint(args[2], 10, 32)
 			c.Cost = uint32(metric)
 			return c, err
 		default:
-			return c, fmt.Errorf("link expects up, down or cost METRIC")
+			return c, fmt.Errorf("link expects up, down, pause, resume or cost METRIC")
 		}
 	}
 	if (action == "announce" && len(args) != 2) || (action == "withdraw" && len(args) != 1) {

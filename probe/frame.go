@@ -31,6 +31,7 @@ type Hop struct {
 	Previous neighbor.RouterID `json:"previous,omitempty"`
 	Decision fib.Decision      `json:"decision"`
 	Session  uint64            `json:"session,omitempty"`
+	Retained bool              `json:"retained,omitempty"`
 }
 
 type Request struct {
