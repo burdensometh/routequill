@@ -14,6 +14,11 @@ import (
 
 type RouterID string
 
+// LinkID names one adjacency between a router pair. Parallel configured links
+// have distinct identities; the empty identity is the single implicit link of a
+// topology that predates named links.
+type LinkID string
+
 const (
 	MaxRouters  = 2048
 	MaxLinks    = 4096
@@ -31,6 +36,57 @@ func (id RouterID) Valid() bool {
 		}
 	}
 	return true
+}
+
+// Valid reports whether the identity can be carried by a topology file or a
+// greeting. An empty identity is the implicit single link.
+func (id LinkID) Valid() bool {
+	if len(id) > 16 {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// CompareLinkIDs orders link identities so that every router derives the same
+// identity for a pair when a topology names only one side of a parallel link.
+func CompareLinkIDs(a, b LinkID) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// LinkKey identifies one local adjacency session.
+type LinkKey struct {
+	Peer RouterID
+	Link LinkID
+}
+
+func orderKey(a, b LinkKey) int {
+	if a.Peer < b.Peer {
+		return -1
+	}
+	if a.Peer > b.Peer {
+		return 1
+	}
+	switch {
+	case a.Link < b.Link:
+		return -1
+	case a.Link > b.Link:
+		return 1
+	default:
+		return 0
+	}
 }
 
 type Prefix struct {
@@ -59,6 +115,7 @@ type Router struct {
 }
 
 type Link struct {
+	ID   LinkID   `json:"id,omitempty"`
 	A    RouterID `json:"a"`
 	B    RouterID `json:"b"`
 	AToB uint32   `json:"a_to_b"`
@@ -127,15 +184,33 @@ func (c Config) Validate() error {
 	if total > MaxPrefixes {
 		return fmt.Errorf("topology has %d prefixes, limit %d", total, MaxPrefixes)
 	}
-	seen := make(map[[2]RouterID]bool, len(c.Links))
+	seen := make(map[pairLink]bool, len(c.Links))
+	pairs := make(map[[2]RouterID]int, len(c.Links))
+	for _, l := range c.Links {
+		pairs[[2]RouterID{min(l.A, l.B), max(l.A, l.B)}]++
+	}
 	for _, l := range c.Links {
 		pair := [2]RouterID{min(l.A, l.B), max(l.A, l.B)}
-		if !ids[l.A] || !ids[l.B] || l.A == l.B || l.AToB == 0 || l.BToA == 0 || seen[pair] {
+		if !ids[l.A] || !ids[l.B] || l.A == l.B || l.AToB == 0 || l.BToA == 0 || !l.ID.Valid() {
+			return fmt.Errorf("invalid link %s–%s", l.A, l.B)
+		}
+		// A second adjacency between the same routers needs its own identity so
+		// that both ends can refer to exactly the same link.
+		if pairs[pair] > 1 && l.ID == "" {
+			return fmt.Errorf("parallel link %s–%s requires an identity", l.A, l.B)
+		}
+		key := pairLink{pair: pair, id: l.ID}
+		if seen[key] {
 			return fmt.Errorf("invalid or repeated link %s–%s", l.A, l.B)
 		}
-		seen[pair] = true
+		seen[key] = true
 	}
 	return nil
+}
+
+type pairLink struct {
+	pair [2]RouterID
+	id   LinkID
 }
 
 func (c Config) Router(id RouterID) (Router, bool) {
@@ -148,14 +223,17 @@ func (c Config) Router(id RouterID) (Router, bool) {
 	return Router{}, false
 }
 
-func (c Config) Adjacent(id RouterID) map[RouterID]uint32 {
-	out := make(map[RouterID]uint32)
+// Adjacent returns the configured cost of every link leaving id, keyed by the
+// link's identity. A topology with a single link between two routers keeps the
+// implicit empty identity.
+func (c Config) Adjacent(id RouterID) map[LinkKey]uint32 {
+	out := make(map[LinkKey]uint32)
 	for _, l := range c.Links {
 		switch id {
 		case l.A:
-			out[l.B] = l.AToB
+			out[LinkKey{Peer: l.B, Link: l.ID}] = l.AToB
 		case l.B:
-			out[l.A] = l.BToA
+			out[LinkKey{Peer: l.A, Link: l.ID}] = l.BToA
 		}
 	}
 	return out

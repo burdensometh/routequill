@@ -32,14 +32,14 @@ func receive(t testing.TB, db *Database, e Envelope, at time.Time, want Disposit
 func TestReciprocityRevisionAndHighWater(t *testing.T) {
 	now := time.Unix(150, 0)
 	d := New()
-	a := testEnvelope("A", 1, Adjacency{"B", 3})
-	b := testEnvelope("B", 1, Adjacency{"A", 9})
+	a := testEnvelope("A", 1, Adjacency{Peer: "B", Cost: 3})
+	b := testEnvelope("B", 1, Adjacency{Peer: "A", Cost: 9})
 	first := receive(t, d, a, now, Accepted)
 	if len(d.Snapshot().Edges()) != 0 {
 		t.Fatal("unilateral claim became an edge")
 	}
 	second := receive(t, d, b, now, Accepted)
-	if !reflect.DeepEqual(d.Snapshot().Edges(), []Edge{{"A", "B", 3}, {"B", "A", 9}}) {
+	if !reflect.DeepEqual(d.Snapshot().Edges(), []Edge{{From: "A", To: "B", Cost: 3}, {From: "B", To: "A", Cost: 9}}) {
 		t.Fatalf("bad directed graph: %+v", d.Snapshot().Edges())
 	}
 	if second.Revision.Graph == first.Revision.Graph {
@@ -81,7 +81,7 @@ func TestUnconfirmedJournalTailAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := testEnvelope("A", 1, Adjacency{"B", 3})
+	e := testEnvelope("A", 1, Adjacency{Peer: "B", Cost: 3})
 	start := receive(t, d, e, now, Accepted)
 	reject = true
 	e.Advertisement.Version.Sequence++
@@ -117,5 +117,32 @@ func TestUnconfirmedJournalTailAndReplay(t *testing.T) {
 	}
 	if _, _, err := ReplayV1(bytes.NewReader(b[:len(b)-1])); err == nil {
 		t.Fatal("truncated terminal line was accepted")
+	}
+}
+
+func TestParallelLinksNeedBothEndsPerIdentity(t *testing.T) {
+	now := time.Unix(300, 0)
+	d := New()
+	// A claims two parallel links; B only claims one of them.
+	a := testEnvelope("A", 1, Adjacency{Peer: "B", Link: "l1", Cost: 5}, Adjacency{Peer: "B", Link: "l2", Cost: 6})
+	receive(t, d, a, now, Accepted)
+	if edges := d.Snapshot().Edges(); len(edges) != 0 {
+		t.Fatalf("one-sided parallel link produced edges: %+v", edges)
+	}
+	b := testEnvelope("B", 1, Adjacency{Peer: "A", Link: "l1", Cost: 9})
+	receive(t, d, b, now, Accepted)
+	edges := d.Snapshot().Edges()
+	if len(edges) != 2 {
+		t.Fatalf("only the mutually claimed link should enter the graph, got %+v", edges)
+	}
+	if edges[0].Link != "l1" || edges[1].Link != "l1" || edges[0].Cost != 5 || edges[1].Cost != 9 {
+		t.Fatalf("directed parallel edge identity or cost is wrong: %+v", edges)
+	}
+	// B later claims l2 too; now both directions of both links exist.
+	b.Advertisement.Version.Sequence++
+	b.Advertisement.Links = []Adjacency{{Peer: "A", Link: "l1", Cost: 9}, {Peer: "A", Link: "l2", Cost: 8}}
+	receive(t, d, b, now, Accepted)
+	if edges := d.Snapshot().Edges(); len(edges) != 4 {
+		t.Fatalf("both parallel links should be directed edges: %+v", edges)
 	}
 }

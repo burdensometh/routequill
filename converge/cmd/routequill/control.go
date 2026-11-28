@@ -102,19 +102,27 @@ func read(ctx context.Context, call converge.Client, path string) (any, error) {
 func mutation(action string, args []string) (converge.LocalChange, error) {
 	c := converge.LocalChange{Action: action}
 	if action == "link" {
-		if len(args) < 2 || len(args) > 3 {
+		// link PEER up|down [LINK]  or  link PEER cost METRIC [LINK]
+		if len(args) < 2 || len(args) > 4 {
 			return c, fmt.Errorf("link requires peer and action")
 		}
 		c.Peer, c.Action = neighbor.RouterID(args[0]), args[1]
 		switch {
 		case len(args) == 2 && (c.Action == "up" || c.Action == "down"):
 			return c, nil
+		case len(args) == 3 && (c.Action == "up" || c.Action == "down"):
+			c.Link = neighbor.LinkID(args[2])
+			return c, nil
 		case len(args) == 3 && c.Action == "cost":
 			metric, err := strconv.ParseUint(args[2], 10, 32)
 			c.Cost = uint32(metric)
 			return c, err
+		case len(args) == 4 && c.Action == "cost":
+			metric, err := strconv.ParseUint(args[2], 10, 32)
+			c.Cost, c.Link = uint32(metric), neighbor.LinkID(args[3])
+			return c, err
 		default:
-			return c, fmt.Errorf("link expects up, down or cost METRIC")
+			return c, fmt.Errorf("link expects up|down [LINK] or cost METRIC [LINK]")
 		}
 	}
 	if (action == "announce" && len(args) != 2) || (action == "withdraw" && len(args) != 1) {

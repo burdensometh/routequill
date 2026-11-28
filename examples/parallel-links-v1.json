@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "hello_ms": 60,
+  "hold_ms": 360,
+  "refresh_ms": 1800,
+  "lifetime_ms": 7200,
+  "routers": [
+    {"id": "A", "prefixes": []},
+    {"id": "B", "prefixes": [{"network": "198.51.100.0/24", "cost": 0}]}
+  ],
+  "links": [
+    {"id": "l1", "a": "A", "b": "B", "a_to_b": 10, "b_to_a": 10},
+    {"id": "l2", "a": "A", "b": "B", "a_to_b": 10, "b_to_a": 10}
+  ]
+}

@@ -22,6 +22,7 @@ type Decision struct {
 	Local      bool                `json:"local"`
 	Metric     uint64              `json:"metric,omitempty"`
 	NextHop    neighbor.RouterID   `json:"next_hop,omitempty"`
+	NextLink   neighbor.LinkID     `json:"next_link,omitempty"`
 	Origins    []neighbor.RouterID `json:"origins,omitempty"`
 }
 
@@ -112,7 +113,11 @@ func (s *Snapshot) Lookup(f Flow) (Decision, error) {
 		result.Metric = c.Metric
 		result.Origins = slices.Clone(c.Origins)
 		if !c.Local {
-			result.NextHop = c.NextHops[flowGroup(f, len(c.NextHops))]
+			group := flowGroup(f, len(c.NextHops))
+			result.NextHop = c.NextHops[group]
+			if group < len(c.NextLinks) {
+				result.NextLink = c.NextLinks[group]
+			}
 		}
 		return result, nil
 	}
@@ -191,13 +196,24 @@ func validateCandidate(c route.Candidate, root neighbor.RouterID) error {
 	if len(c.NextHops) == 0 || slices.Contains(c.Origins, root) {
 		return fmt.Errorf("remote route requires next hops and remote sources")
 	}
-	seen := make(map[neighbor.RouterID]struct{}, len(c.NextHops))
-	for _, hop := range c.NextHops {
-		_, repeat := seen[hop]
+	if len(c.NextLinks) != 0 && len(c.NextLinks) != len(c.NextHops) {
+		return fmt.Errorf("next-hop and next-link vectors differ in length")
+	}
+	seen := make(map[neighbor.LinkKey]struct{}, len(c.NextHops))
+	for i, hop := range c.NextHops {
+		link := neighbor.LinkID("")
+		if len(c.NextLinks) != 0 {
+			link = c.NextLinks[i]
+		}
+		if !link.Valid() {
+			return fmt.Errorf("invalid first-hop link identity")
+		}
+		key := neighbor.LinkKey{Peer: hop, Link: link}
+		_, repeat := seen[key]
 		if !hop.Valid() || repeat || hop == root {
 			return fmt.Errorf("invalid, cyclic or repeated first hop")
 		}
-		seen[hop] = struct{}{}
+		seen[key] = struct{}{}
 	}
 	return nil
 }

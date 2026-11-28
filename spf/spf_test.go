@@ -106,3 +106,43 @@ func BenchmarkSparseEdgeRevision(b *testing.B) {
 		b.ReportMetric(float64(p.Stats().Scanned), "edges/op")
 	}
 }
+
+func TestParallelFirstEdgesAreDistinct(t *testing.T) {
+	d := lsdb.New()
+	l := func(peer neighbor.RouterID, link neighbor.LinkID, c uint32) lsdb.Adjacency {
+		return lsdb.Adjacency{Peer: peer, Link: link, Cost: c}
+	}
+	ingest(t, d, "A", 1, l("B", "l1", 3), l("B", "l2", 3))
+	ingest(t, d, "B", 1, l("A", "l1", 3), l("A", "l2", 3), l("C", "", 4))
+	ingest(t, d, "C", 1, l("B", "", 4))
+	g := d.Snapshot()
+	p, err := Calculate(g, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := p.ExplainPath("C")
+	if path.Distance != 7 {
+		t.Fatalf("distance %d, want 7", path.Distance)
+	}
+	want := []FirstEdge{{Router: "B", Link: "l1"}, {Router: "B", Link: "l2"}}
+	if !reflect.DeepEqual(path.FirstEdges, want) {
+		t.Fatalf("first edges %+v, want %+v", path.FirstEdges, want)
+	}
+	if !reflect.DeepEqual(path.FirstHops, []neighbor.RouterID{"B"}) {
+		t.Fatalf("router-level first hops %+v", path.FirstHops)
+	}
+	proof, err := p.ExplainProof(g, "C")
+	if err != nil || len(proof.Witnesses) != 2 {
+		t.Fatalf("proof %+v %v", proof, err)
+	}
+	seen := map[neighbor.LinkID]bool{}
+	for _, w := range proof.Witnesses {
+		seen[w.FirstLink] = true
+		if w.Cost != 7 {
+			t.Fatalf("witness cost %d", w.Cost)
+		}
+	}
+	if !seen["l1"] || !seen["l2"] {
+		t.Fatalf("witnesses did not cover both links: %+v", proof.Witnesses)
+	}
+}

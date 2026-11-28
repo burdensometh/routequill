@@ -24,10 +24,11 @@ evidence=${2:-"$work/evidence"}
 mkdir -p "$evidence"
 topology="$root/examples/diamond-v1.json"
 wire="$work/wire"
+statebase="$work"
 
 start() {
   local id="$1"
-  "$binary" serve -config "$topology" -router "$id" -fabric "$wire" -state "$work/$id" >>"$work/$id.log" 2>&1 &
+  "$binary" serve -config "$topology" -router "$id" -fabric "$wire" -state "$statebase/$id" >>"$work/$id.log" 2>&1 &
   pids["$id"]=$!
 }
 stop() {
@@ -160,4 +161,45 @@ cp "$work/A/fib-v1.json" "$evidence/fib-v1.json"
 cp "$work/A/local-v1.json" "$evidence/local-v1.json"
 "$binary" inspect timeline "$work/A/events-v1.jsonl" 1 10 > "$evidence/timeline.json"
 "$binary" inspect state "$work/A" > "$evidence/confirmed-state.json"
+
+echo '== parallel links: distinct adjacencies, fail over on close =='
+topology="$root/examples/parallel-links-v1.json"
+wire="$work/wire-parallel"
+statebase="$work/parallel"
+for id in A B; do start "$id"; done
+lab await > "$evidence/parallel-settled.json"
+ctl A graph > "$evidence/parallel-graph.json"
+python3 - "$evidence/parallel-graph.json" <<'PY'
+import json,sys
+g=json.load(open(sys.argv[1]))
+links=[e["link"] for e in g["edges"] if e["from"]=="A" and e["to"]=="B"]
+assert sorted(links)==["l1","l2"], links
+print("parallel A→B edges:", ",".join(sorted(links)))
+PY
+# Find a flow that prefers l1, then close l1 and confirm delivery on l2.
+port=$(python3 - <<'PY'
+import hashlib, struct, ipaddress
+order=sorted([("B","l1"),("B","l2")], key=lambda e: hashlib.sha256(f"198.51.100.0/24/{e[0]}/{e[1]}".encode()).digest())
+src,dst=ipaddress.ip_address("192.0.2.10"),ipaddress.ip_address("198.51.100.7")
+for sport in range(12000,12064):
+    b=bytes([4])+src.packed+bytes([4])+dst.packed+struct.pack("!HHB",sport,33434,17)
+    if order[int.from_bytes(hashlib.sha256(b).digest()[:8],"big")%2][1]=="l1":
+        print(sport); break
+PY
+)
+ctl A lookup 198.51.100.7 "$port" > "$evidence/parallel-lookup-before.json"
+ctl A probe 198.51.100.7 "$port" > "$evidence/parallel-probe-before.json"
+assert_trace "$evidence/parallel-probe-before.json" delivered B A B
+ctl A link B down l1 > "$evidence/parallel-close.json"
+lab await > "$evidence/parallel-closed-settled.json"
+ctl A probe 198.51.100.7 "$port" > "$evidence/parallel-probe-after.json"
+assert_trace "$evidence/parallel-probe-after.json" delivered B A B
+python3 - "$evidence/parallel-probe-before.json" "$evidence/parallel-probe-after.json" <<'PY'
+import json,sys
+b=json.load(open(sys.argv[1]))["hops"][0]["decision"]
+a=json.load(open(sys.argv[2]))["hops"][0]["decision"]
+assert b["next_link"]=="l1" and a["next_link"]=="l2", (b,a)
+print("flow moved from",b["next_link"],"to",a["next_link"],"after closing l1")
+PY
+for id in A B; do stop "$id"; done
 echo 'RouteQuill demo passed'

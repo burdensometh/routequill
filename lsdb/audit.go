@@ -82,11 +82,17 @@ func edgeDiff(a, b []Edge) ([]Edge, []Edge, []EdgeChange) {
 }
 
 func compareEdge(a, b Edge) int {
-	if a.From < b.From || (a.From == b.From && a.To < b.To) {
-		return -1
-	}
-	if a.From > b.From || (a.From == b.From && a.To > b.To) {
+	if a.From != b.From {
+		if a.From < b.From {
+			return -1
+		}
 		return 1
 	}
-	return 0
+	if a.To != b.To {
+		if a.To < b.To {
+			return -1
+		}
+		return 1
+	}
+	return neighbor.CompareLinkIDs(a.Link, b.Link)
 }

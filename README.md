@@ -12,11 +12,22 @@ go build -trimpath -o bin/routequill ./converge/cmd/routequill
 bash scripts/demo.sh bin/routequill ./var/demo-evidence
 ```
 
-The demonstration starts four independent nodes in a fresh temporary topology. A initially has equal-cost paths through B and C to D. An independent hash calculation selects two flow representatives. The demo then disables B–D, proves delivery via C, withdraws a more specific prefix to demonstrate longest-prefix fall-through, and restarts A with its original persistent directory. It saves the actual traces, confirmed journal, v1 FIB and checkpoint under the evidence directory. It also checks IPv6 delivery and lists a shortest path witness for each initial first hop.
+The demonstration starts four independent nodes in a fresh temporary topology. A initially has equal-cost paths through B and C to D. An independent hash calculation selects two flow representatives. The demo then disables B–D, proves delivery via C, withdraws a more specific prefix to demonstrate longest-prefix fall-through, and restarts A with its original persistent directory. It saves the actual traces, confirmed journal, v1 FIB and checkpoint under the evidence directory. It also checks IPv6 delivery and lists a shortest path witness for each initial first hop. A final section brings up two parallel A–B links, shows both as distinct graph edges, selects a flow that prefers one link, closes that link, and proves the same flow is delivered over the surviving link.
 
 ## Run your own local fixture
 
 Prepare a v1 topology like `examples/diamond-v1.json`. Each configured neighbor pair has two independently weighted directions. The same topology file identifies configured peers across routers. Select a short, private path for the fabric.
+
+A single link between two routers may omit `id`. To run two or more parallel adjacencies between the same pair, give each one a distinct `id`; both ends must use that same identity, and the two directions of each link stay independently weighted:
+
+```json
+"links": [
+  {"id": "l1", "a": "A", "b": "B", "a_to_b": 10, "b_to_a": 10},
+  {"id": "l2", "a": "A", "b": "B", "a_to_b": 10, "b_to_a": 10}
+]
+```
+
+A parallel pair with no `id` is rejected, because neither end could tell the two links apart. `examples/parallel-links-v1.json` is a minimal two-link fixture.
 
 ```sh
 bin/routequill check -config examples/diamond-v1.json
@@ -35,20 +46,23 @@ bin/routequill ctl -fabric /tmp/rq-lab -router A probe 198.51.100.7 12010
 bin/routequill ctl -fabric /tmp/rq-lab -router B link D down
 bin/routequill ctl -fabric /tmp/rq-lab -router B link D cost 35
 bin/routequill ctl -fabric /tmp/rq-lab -router B link D up
+bin/routequill ctl -fabric /tmp/rq-lab -router A link B down l1
+bin/routequill ctl -fabric /tmp/rq-lab -router A link B cost 20 l1
+bin/routequill ctl -fabric /tmp/rq-lab -router A link B up l1
 bin/routequill ctl -fabric /tmp/rq-lab -router D withdraw 198.51.100.0/24
 bin/routequill ctl -fabric /tmp/rq-lab -router D announce 198.51.100.0/24 2
 ```
 
 `graph` displays accepted topology, `origins` shows per-origin watermarks and session synchronization counts, and `fib` outputs the installed v1 image. `lookup` performs only the local choice. `probe` sends a test payload and receives a terminal trace. A successful trace contains the actual router IDs, matching prefixes, FIB generations and a payload digest. A terminal trace can also report missing routes, unavailable links, a missing local endpoint or an exhausted hop limit. A caller timeout means the caller did not receive a terminal response.
 
-A `lab await` result requires all configured members to have active source vectors, locally installed views and the same graph and prefix contents for consecutive observations. Individual metadata revisions may continue to advance as neighbors refresh. `lab verify FILE` reads a v1 set of explicit flow expectations. `lab run FILE` accepts a v1 ordered scenario whose steps apply local changes, wait for convergence or run such expectations. A failed step reports the completed prefix of the scenario. Local operations are intentional durable changes, so start a fresh state directory for a repeatable run. `ctl verify FILE` checks only one node's specified flows and records its most recent result.
+A `lab await` result requires all configured members to have active source vectors, locally installed views and the same graph and prefix contents for consecutive observations. Individual metadata revisions may continue to advance as neighbors refresh. `lab verify FILE` reads a v1 set of explicit flow expectations; a probe may also pin `first_link` to name the exact parallel link it must use. `lab run FILE` accepts a v1 ordered scenario whose steps apply local changes, wait for convergence or run such expectations. A failed step reports the completed prefix of the scenario. Local operations are intentional durable changes, so start a fresh state directory for a repeatable run. `ctl verify FILE` checks only one node's specified flows and records its most recent result.
 
-`examples/disable-branch-v1.json` runs the link-down step against a fresh diamond. `examples/state-v1/` contains a captured v1 sample from a complete diamond run, ready for `inspect state` and journal replay.
+`examples/disable-branch-v1.json` runs the link-down step against a fresh diamond. `examples/state-v1/` contains a captured v1 sample from a complete diamond run, ready for `inspect state` and journal replay. `examples/parallel-links-v1.json` and `examples/parallel-links-v1-scenario.json` exercise two parallel A–B links: the scenario closes the link a chosen flow currently prefers and verifies that the flow is delivered over the surviving link.
 
 ## Route and compatibility contracts
 
-- A greeting updates a configured local neighbor session, and older incarnations or duplicate greetings do not extend it. Relayed advertisements identify the session of their immediate sender. A source publishes a complete adjacency and prefix set indexed by its own incarnation and sequence. Duplicate contents do not create another revision at that version. Source rotation and expiry retain high watermarks, so a delayed old advertisement cannot resurrect a route.
-- A graph edge exists only after both live origins claim the neighbor pair. Costs remain directed. SPF uses positive costs and keeps all equal-cost predecessor and first-hop relations. Prefix selection compares path cost plus announcement cost within the same graph view, preferring an exact local origin. Longer prefixes win during lookup. A deterministic v1 order and flow hash select a next hop from each installed ECMP vector.
+- A greeting updates a configured local neighbor session, and older incarnations or duplicate greetings do not extend it. One peer-level greeting refreshes every parallel link session to that peer, but a link closed by `link PEER down LINK` stays closed and is not revived by a later greeting. Relayed advertisements identify the session of their immediate sender. A source publishes a complete adjacency and prefix set indexed by its own incarnation and sequence. Duplicate contents do not create another revision at that version. Source rotation and expiry retain high watermarks, so a delayed old advertisement cannot resurrect a route.
+- A graph edge exists only after both live origins claim the same neighbor pair and the same link identity. Two parallel links are two distinct directed edges, each with its own cost, and each must be claimed by both ends to enter the graph. Costs remain directed. SPF uses positive costs and keeps all equal-cost predecessor and first-hop relations, including parallel first hops that share a router. Prefix selection compares path cost plus announcement cost within the same graph view, preferring an exact local origin. Longer prefixes win during lookup. A deterministic v1 order and flow hash select one first hop and its link identity from each installed ECMP vector; a single-link image omits link identities so existing flow assignments are unchanged.
 - A node calculates on a pinned graph. An obsolete result cannot publish for a newer input. FIB publication atomically replaces a complete durable image, then exposes it to readers. Each probe hop uses one installed snapshot. Other routers may still be on different generations during convergence.
 - Persistent input consists of `local-v1.json` for persistent local operations and incarnation, `events-v1.jsonl` for accepted/expired source events, and `checkpoint-v1.json` for the confirmed byte/index boundary and high-water vector. `fib-v1.json` holds a complete installed image, route differences, prefix groups and digest. On startup the node recovers the confirmed prefix and removes an unconfirmed tail before accepting new events.
 - `inspect state DIR` reads a stopped node's v1 files and checks that its FIB links to an actual confirmed source view. `inspect journal FILE` verifies an exact event log. `inspect timeline JOURNAL FROM THROUGH` shows source revisions and resulting edge changes. `inspect compare OLD NEW` distinguishes forwarding changes from a new source view for images of the same router.
@@ -57,7 +71,7 @@ A `lab await` result requires all configured members to have active source vecto
 
 | Package | Entry points |
 | --- | --- |
-| `neighbor` | `Load`, `ReceiveHello`, `AdvanceTime`, `OpenFabric` manage local config, sessions and framed Unix datagrams |
+| `neighbor` | `Load`, `ReceiveHello`, `ReceiveHelloLinks`, `AdvanceTime`, `OpenFabric` manage local config, sessions and framed Unix datagrams |
 | `lsdb` | `ApplyOrigin`, `Expire`, `Snapshot`, `ReplayV1` implement confirmed source state and immutable graph views |
 | `spf` | `Calculate`, `ExplainPath`, `ExplainProof` implement shortest paths and ECMP evidence |
 | `route` | `Select`, `ExplainPrefix` implement prefix selection independently of the installed table |

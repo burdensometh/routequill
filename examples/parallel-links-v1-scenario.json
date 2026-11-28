@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "name": "close the l1 adjacency at A",
+      "router": "A",
+      "change": {"action": "down", "peer": "B", "link": "l1"},
+      "await": true
+    },
+    {
+      "name": "traffic must use the surviving l2 link",
+      "verify": {
+        "version": 1,
+        "probes": [
+          {
+            "name": "survives-on-l2",
+            "start": "A",
+            "flow": {
+              "source": "192.0.2.10",
+              "destination": "198.51.100.7",
+              "source_port": 12001,
+              "destination_port": 33434,
+              "protocol": 17
+            },
+            "limit": 8,
+            "outcome": "delivered",
+            "terminal": "B",
+            "first_hop": "B",
+            "first_link": "l2"
+          }
+        ]
+      }
+    }
+  ]
+}

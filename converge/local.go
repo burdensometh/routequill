@@ -16,6 +16,7 @@ const localFile = "local-v1.json"
 
 type LocalLink struct {
 	Peer    neighbor.RouterID `json:"peer"`
+	Link    neighbor.LinkID   `json:"link,omitempty"`
 	Cost    uint32            `json:"cost"`
 	Enabled bool              `json:"enabled"`
 }
@@ -28,10 +29,20 @@ type LocalState struct {
 	Prefixes    []neighbor.Prefix `json:"prefixes"`
 }
 
-func loadLocal(path string, router neighbor.Router, costs map[neighbor.RouterID]uint32) (*LocalState, error) {
+func loadLocal(path string, router neighbor.Router, costs map[neighbor.LinkKey]uint32) (*LocalState, error) {
 	state := LocalState{Version: 1, Router: router.ID, Prefixes: router.Prefixes}
-	for id, cost := range costs {
-		state.Links = append(state.Links, LocalLink{Peer: id, Cost: cost, Enabled: true})
+	keys := make([]neighbor.LinkKey, 0, len(costs))
+	for key := range costs {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b neighbor.LinkKey) int {
+		if a.Peer != b.Peer {
+			return orderID(a.Peer, b.Peer)
+		}
+		return neighbor.CompareLinkIDs(a.Link, b.Link)
+	})
+	for _, key := range keys {
+		state.Links = append(state.Links, LocalLink{Peer: key.Peer, Link: key.Link, Cost: costs[key], Enabled: true})
 	}
 	file, err := os.Open(path)
 	switch {
@@ -48,23 +59,29 @@ func loadLocal(path string, router neighbor.Router, costs map[neighbor.RouterID]
 	if err := validateLocal(state, router.ID, costs); err != nil {
 		return nil, err
 	}
-	slices.SortFunc(state.Links, func(a, b LocalLink) int { return orderID(a.Peer, b.Peer) })
+	slices.SortFunc(state.Links, func(a, b LocalLink) int {
+		if a.Peer != b.Peer {
+			return orderID(a.Peer, b.Peer)
+		}
+		return neighbor.CompareLinkIDs(a.Link, b.Link)
+	})
 	orderPrefixes(state.Prefixes)
 	return &state, nil
 }
 
-func validateLocal(s LocalState, root neighbor.RouterID, allowed map[neighbor.RouterID]uint32) error {
+func validateLocal(s LocalState, root neighbor.RouterID, allowed map[neighbor.LinkKey]uint32) error {
 	if s.Version != 1 || s.Router != root || len(s.Links) != len(allowed) ||
 		len(s.Prefixes) > neighbor.MaxPrefixes {
 		return fmt.Errorf("local state has wrong router or topology links")
 	}
-	seen := make(map[neighbor.RouterID]bool)
+	seen := make(map[neighbor.LinkKey]bool)
 	for _, l := range s.Links {
-		_, ok := allowed[l.Peer]
-		if !ok || l.Cost == 0 || seen[l.Peer] {
+		key := neighbor.LinkKey{Peer: l.Peer, Link: l.Link}
+		_, ok := allowed[key]
+		if !ok || l.Cost == 0 || seen[key] {
 			return fmt.Errorf("invalid local peer %s", l.Peer)
 		}
-		seen[l.Peer] = true
+		seen[key] = true
 	}
 	nets := make(map[netip.Prefix]bool)
 	for _, n := range s.Prefixes {
@@ -118,6 +135,7 @@ func (s *LocalState) clone() *LocalState {
 type LocalChange struct {
 	Action  string            `json:"action"`
 	Peer    neighbor.RouterID `json:"peer,omitempty"`
+	Link    neighbor.LinkID   `json:"link,omitempty"`
 	Network netip.Prefix      `json:"network,omitempty"`
 	Cost    uint32            `json:"cost,omitempty"`
 }
@@ -126,9 +144,9 @@ func stageChange(s *LocalState, e LocalChange) (*LocalState, bool, error) {
 	next := s.clone()
 	switch e.Action {
 	case "up", "down", "cost":
-		idx := slices.IndexFunc(next.Links, func(l LocalLink) bool { return l.Peer == e.Peer })
+		idx := slices.IndexFunc(next.Links, func(l LocalLink) bool { return l.Peer == e.Peer && l.Link == e.Link })
 		if idx < 0 {
-			return nil, false, fmt.Errorf("%s is not adjacent", e.Peer)
+			return nil, false, fmt.Errorf("%s has no link %q", e.Peer, e.Link)
 		}
 		l := &next.Links[idx]
 		switch e.Action {
@@ -172,7 +190,7 @@ func stageChange(s *LocalState, e LocalChange) (*LocalState, bool, error) {
 	}
 }
 
-func initializeLocal(dir string, r neighbor.Router, costs map[neighbor.RouterID]uint32, db *lsdb.Database) (*LocalState, error) {
+func initializeLocal(dir string, r neighbor.Router, costs map[neighbor.LinkKey]uint32, db *lsdb.Database) (*LocalState, error) {
 	path := filepath.Join(dir, localFile)
 	state, err := loadLocal(path, r, costs)
 	if err != nil {

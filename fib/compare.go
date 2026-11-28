@@ -83,7 +83,8 @@ func forwardingEqual(a, b []route.Candidate) bool {
 	}
 	for i, old := range a {
 		now := b[i]
-		if old.Prefix != now.Prefix || old.Local != now.Local || !slices.Equal(old.NextHops, now.NextHops) {
+		if old.Prefix != now.Prefix || old.Local != now.Local || !slices.Equal(old.NextHops, now.NextHops) ||
+			!slices.Equal(old.NextLinks, now.NextLinks) {
 			return false
 		}
 	}

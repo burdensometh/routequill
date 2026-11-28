@@ -29,6 +29,7 @@ const MaxPending = 128
 type Hop struct {
 	Router   neighbor.RouterID `json:"router"`
 	Previous neighbor.RouterID `json:"previous,omitempty"`
+	Link     neighbor.LinkID   `json:"link,omitempty"`
 	Decision fib.Decision      `json:"decision"`
 	Session  uint64            `json:"session,omitempty"`
 }
@@ -72,7 +73,9 @@ func checkHops(origin neighbor.RouterID, hops []Hop) error {
 	for i, h := range hops {
 		if !h.Router.Valid() || h.Decision.Router != h.Router || h.Previous != previous ||
 			(i == 0 && h.Router != origin) ||
-			(i > 0 && hops[i-1].Decision.NextHop != h.Router) {
+			(i > 0 && hops[i-1].Decision.NextHop != h.Router) ||
+			(i > 0 && h.Link != hops[i-1].Decision.NextLink) ||
+			(i == 0 && h.Link != "") {
 			return fmt.Errorf("inconsistent probe hop %d", i+1)
 		}
 		previous = h.Router

@@ -38,7 +38,7 @@ type Node struct {
 	db        *lsdb.Database
 	fib       *fib.Store
 	probe     *probe.Engine
-	allowed   map[neighbor.RouterID]map[neighbor.RouterID]uint32
+	allowed   map[neighbor.RouterID]map[neighbor.LinkKey]uint32
 	stateDir  string
 	fabricDir string
 	stateLock *os.File
@@ -118,7 +118,7 @@ func (n *Node) openResources(r neighbor.Router) error {
 	if err != nil {
 		return err
 	}
-	n.allowed = make(map[neighbor.RouterID]map[neighbor.RouterID]uint32)
+	n.allowed = make(map[neighbor.RouterID]map[neighbor.LinkKey]uint32)
 	for _, r := range n.cfg.Routers {
 		n.allowed[r.ID] = n.cfg.Adjacent(r.ID)
 	}
@@ -142,10 +142,10 @@ func (n *Node) openResources(r neighbor.Router) error {
 		return err
 	}
 	n.local.Store(local)
-	n.links = neighbor.New(n.allowed[n.id], n.cfg.HoldFor())
+	n.links = neighbor.NewLinks(n.allowed[n.id], n.cfg.HoldFor())
 	for _, l := range local.Links {
-		n.links.SetCost(l.Peer, l.Cost)
-		n.links.SetEnabled(l.Peer, l.Enabled)
+		n.links.SetLinkCost(l.Peer, l.Link, l.Cost)
+		n.links.SetLinkEnabled(l.Peer, l.Link, l.Enabled)
 	}
 
 	if err := neighbor.RemoveStaleSocket(neighbor.Address(n.fabricDir, n.id, "wire")); err != nil {

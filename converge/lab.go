@@ -15,7 +15,7 @@ import (
 type Lab struct {
 	ids      []neighbor.RouterID
 	clients  map[neighbor.RouterID]Client
-	adjacent map[neighbor.RouterID]map[neighbor.RouterID]uint32
+	adjacent map[neighbor.RouterID]map[neighbor.LinkKey]uint32
 }
 
 type Observation struct {
@@ -37,7 +37,7 @@ func NewLab(cfg neighbor.Config, dir string) (*Lab, error) {
 	}
 	l := &Lab{
 		clients:  make(map[neighbor.RouterID]Client),
-		adjacent: make(map[neighbor.RouterID]map[neighbor.RouterID]uint32),
+		adjacent: make(map[neighbor.RouterID]map[neighbor.LinkKey]uint32),
 	}
 	for _, r := range cfg.Routers {
 		path, err := ControlSocket(dir, r.ID)
@@ -161,13 +161,14 @@ type LabCase struct {
 }
 
 type LabProbe struct {
-	Name     string            `json:"name"`
-	Start    neighbor.RouterID `json:"start"`
-	Flow     fib.Flow          `json:"flow"`
-	Limit    int               `json:"limit"`
-	Outcome  probe.Outcome     `json:"outcome"`
-	Terminal neighbor.RouterID `json:"terminal,omitempty"`
-	FirstHop neighbor.RouterID `json:"first_hop,omitempty"`
+	Name      string            `json:"name"`
+	Start     neighbor.RouterID `json:"start"`
+	Flow      fib.Flow          `json:"flow"`
+	Limit     int               `json:"limit"`
+	Outcome   probe.Outcome     `json:"outcome"`
+	Terminal  neighbor.RouterID `json:"terminal,omitempty"`
+	FirstHop  neighbor.RouterID `json:"first_hop,omitempty"`
+	FirstLink neighbor.LinkID   `json:"first_link,omitempty"`
 }
 
 type LabResult struct {
@@ -259,6 +260,8 @@ func probeIssue(expected LabProbe, t probe.Trace) string {
 		return fmt.Sprintf("termination at %s instead of %s", t.At, expected.Terminal)
 	case expected.FirstHop != "" && (len(t.Hops) == 0 || t.Hops[0].Decision.NextHop != expected.FirstHop):
 		return fmt.Sprintf("first hop differs from %s", expected.FirstHop)
+	case expected.FirstLink != "" && len(t.Hops) > 0 && t.Hops[0].Decision.NextLink != expected.FirstLink:
+		return fmt.Sprintf("first link differs from %s", expected.FirstLink)
 	default:
 		return ""
 	}

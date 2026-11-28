@@ -93,10 +93,10 @@ func (n *Node) sendHellos() {
 	}
 	n.helloSequence++
 	h := neighbor.Hello{Router: n.id, Incarnation: n.local.Load().Incarnation, Sequence: n.helloSequence}
-	for _, peer := range n.links.Sessions() {
-		if peer.Enabled {
-			n.queue(outgoing{to: peer.Peer, kind: neighbor.Greeting, data: h})
-		}
+	// One greeting reaches the peer; it refreshes each of that peer's enabled
+	// parallel link sessions at once.
+	for _, peer := range n.links.EnabledPeers() {
+		n.queue(outgoing{to: peer, kind: neighbor.Greeting, data: h})
 	}
 }
 
@@ -109,27 +109,32 @@ func (n *Node) OnEvent(p neighbor.Packet, now time.Time) error {
 		if err := neighbor.DecodeJSON(bytes.NewReader(p.Body), 512, &h); err != nil {
 			return err
 		}
-		change, err := n.links.ReceiveHello(p.From, h, now)
+		changes, err := n.links.ReceiveHelloLinks(p.From, h, now)
 		if err != nil {
 			return err
 		}
-		n.dirtyLocal = n.dirtyLocal || change.GraphChanged()
-		if change.After.Up && change.After.Generation != change.Before.Generation {
+		fresh := false
+		for _, change := range changes {
+			n.dirtyLocal = n.dirtyLocal || change.GraphChanged()
+			if change.After.Up && change.After.Generation != change.Before.Generation {
+				fresh = true
+			}
+		}
+		if fresh {
 			n.inventory(p.From)
 		}
 		return nil
 	case neighbor.Inventory:
 		return n.handleInventory(p, now)
 	case neighbor.LinkState:
-		session, ok := n.links.Session(p.From)
-		if !ok || !session.Up {
+		if !n.links.PeerUp(p.From) {
 			return nil
 		}
 		var frame AdvertisementFrame
 		if err := neighbor.DecodeJSON(bytes.NewReader(p.Body), neighbor.MaxMessage, &frame); err != nil {
 			return err
 		}
-		if !matches(session, frame.Scope) {
+		if !n.peerMatches(p.From, frame.Scope) {
 			n.syncCounts.StaleSession++
 			return nil
 		}
@@ -166,7 +171,8 @@ func (n *Node) checkScope(a lsdb.Advertisement) error {
 		return fmt.Errorf("unknown advertisement origin %s", a.Origin)
 	}
 	for _, link := range a.Links {
-		if _, ok := peers[link.Peer]; !ok {
+		key := neighbor.LinkKey{Peer: link.Peer, Link: link.Link}
+		if _, ok := peers[key]; !ok {
 			return fmt.Errorf("unconfigured adjacency %s–%s", a.Origin, link.Peer)
 		}
 	}
@@ -174,9 +180,9 @@ func (n *Node) checkScope(a lsdb.Advertisement) error {
 }
 
 func (n *Node) flood(e lsdb.Envelope, except neighbor.RouterID, now time.Time) {
-	for _, peer := range n.links.Sessions() {
-		if peer.Up && peer.Peer != except {
-			n.advertise(peer.Peer, e, now)
+	for _, peer := range n.links.Peers(true) {
+		if peer != except {
+			n.advertise(peer, e, now)
 		}
 	}
 }
@@ -190,7 +196,7 @@ func (n *Node) publishOrigin(now time.Time) (lsdb.Receipt, error) {
 		ValidForMS: int64(n.cfg.LifetimeMS), Prefixes: local.Prefixes}
 	for _, peer := range n.links.Sessions() {
 		if peer.Up {
-			ad.Links = append(ad.Links, lsdb.Adjacency{Peer: peer.Peer, Cost: peer.Cost})
+			ad.Links = append(ad.Links, lsdb.Adjacency{Peer: peer.Peer, Link: peer.Link, Cost: peer.Cost})
 		}
 	}
 	e := lsdb.Envelope{Advertisement: ad}
@@ -269,12 +275,12 @@ func (n *Node) mutate(change LocalChange, now time.Time) (ActionReceipt, error) 
 	n.dirtyLocal = true
 	switch change.Action {
 	case "up":
-		n.links.SetEnabled(change.Peer, true)
+		n.links.SetLinkEnabled(change.Peer, change.Link, true)
 		n.sendHellos()
 	case "down":
-		n.links.SetEnabled(change.Peer, false)
+		n.links.SetLinkEnabled(change.Peer, change.Link, false)
 	case "cost":
-		n.links.SetCost(change.Peer, change.Cost)
+		n.links.SetLinkCost(change.Peer, change.Link, change.Cost)
 	}
 	rec, err := n.publishOrigin(now)
 	if err != nil {

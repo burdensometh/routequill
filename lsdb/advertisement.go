@@ -31,6 +31,7 @@ func (v Version) Compare(other Version) int {
 
 type Adjacency struct {
 	Peer neighbor.RouterID `json:"peer"`
+	Link neighbor.LinkID   `json:"link,omitempty"`
 	Cost uint32            `json:"cost"`
 }
 
@@ -61,14 +62,13 @@ func normalize(a Advertisement) (Advertisement, error) {
 	a.Links = slices.Clone(a.Links)
 	a.Prefixes = slices.Clone(a.Prefixes)
 	slices.SortFunc(a.Links, func(a, b Adjacency) int {
-		switch {
-		case a.Peer < b.Peer:
-			return -1
-		case a.Peer > b.Peer:
+		if a.Peer != b.Peer {
+			if a.Peer < b.Peer {
+				return -1
+			}
 			return 1
-		default:
-			return 0
 		}
+		return neighbor.CompareLinkIDs(a.Link, b.Link)
 	})
 	slices.SortFunc(a.Prefixes, func(a, b neighbor.Prefix) int {
 		if order := a.Network.Addr().Compare(b.Network.Addr()); order != 0 {
@@ -77,8 +77,11 @@ func normalize(a Advertisement) (Advertisement, error) {
 		return a.Network.Bits() - b.Network.Bits()
 	})
 	for i, l := range a.Links {
-		if !l.Peer.Valid() || l.Peer == a.Origin || l.Cost == 0 || (i > 0 && a.Links[i-1].Peer == l.Peer) {
-			return Advertisement{}, fmt.Errorf("invalid or repeated adjacency %s → %s", a.Origin, l.Peer)
+		if !l.Peer.Valid() || l.Peer == a.Origin || l.Cost == 0 || !l.Link.Valid() {
+			return Advertisement{}, fmt.Errorf("invalid adjacency %s → %s", a.Origin, l.Peer)
+		}
+		if i > 0 && a.Links[i-1].Peer == l.Peer && a.Links[i-1].Link == l.Link {
+			return Advertisement{}, fmt.Errorf("repeated adjacency %s → %s", a.Origin, l.Peer)
 		}
 	}
 	for i, p := range a.Prefixes {

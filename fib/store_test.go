@@ -1,10 +1,13 @@
 package fib
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -161,4 +164,52 @@ func BenchmarkMaskedLookup(b *testing.B) {
 		}
 	}
 	b.ReportMetric(256, "lookups/op")
+}
+
+func TestParallelDecisionCarriesLinkIdentity(t *testing.T) {
+	d := lsdb.New()
+	less := neighbor.Prefix{Network: netip.MustParsePrefix("198.51.0.0/16")}
+	add(t, d, "A", 1, nil,
+		lsdb.Adjacency{Peer: "B", Link: "l1", Cost: 2},
+		lsdb.Adjacency{Peer: "B", Link: "l2", Cost: 2})
+	add(t, d, "B", 1, []neighbor.Prefix{less},
+		lsdb.Adjacency{Peer: "A", Link: "l1", Cost: 2},
+		lsdb.Adjacency{Peer: "A", Link: "l2", Cost: 2})
+	s, _, err := Open("", "A", Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Commit(planned(t, s, d)); err != nil {
+		t.Fatal(err)
+	}
+	img := s.Snapshot().Image()
+	row, ok := s.Snapshot().Exact(less.Network)
+	if !ok || len(row.NextLinks) != 2 {
+		t.Fatalf("route %+v", row)
+	}
+	_ = img
+	// Every eligible flow must select a hop and a matching, non-empty link.
+	seen := map[neighbor.LinkID]bool{}
+	for port := 1000; port < 1100; port++ {
+		got, err := s.Lookup(Flow{Source: netip.MustParseAddr("192.0.2.1"),
+			Destination: netip.MustParseAddr("198.51.1.1"), SourcePort: uint16(port), DestPort: 2000, Protocol: 17})
+		if err != nil || got.NextHop != "B" || got.NextLink == "" {
+			t.Fatalf("lookup %d: %+v %v", port, got, err)
+		}
+		seen[got.NextLink] = true
+	}
+	if !seen["l1"] || !seen["l2"] {
+		t.Fatalf("flow hash never exercised all links: %+v", seen)
+	}
+	// A decision image round-trips with aligned vectors intact.
+	var buf bytes.Buffer
+	json.NewEncoder(&buf).Encode(img)
+	reloaded, err := Restore(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row2, _ := reloaded.Exact(less.Network)
+	if !slices.Equal(row.NextLinks, row2.NextLinks) || !slices.Equal(row.NextHops, row2.NextHops) {
+		t.Fatalf("round trip lost link identity: %+v vs %+v", row, row2)
+	}
 }

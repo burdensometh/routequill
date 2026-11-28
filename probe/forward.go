@@ -12,7 +12,18 @@ import (
 )
 
 type LinkTable interface {
+	// Session reports whether the implicit single-link session is up for the
+	// peer. Engine.Links is consulted through LinkUp which carries identity.
 	Session(neighbor.RouterID) (neighbor.Session, bool)
+}
+
+// LinkResolver is the richer adjacency view a parallel-aware engine needs. A
+// table built only for a single implicit link still satisfies LinkTable.
+type LinkResolver interface {
+	LinkTable
+	Link(neighbor.RouterID, neighbor.LinkID) (neighbor.Session, bool)
+	PeerUp(neighbor.RouterID) bool
+	PeerSession(neighbor.RouterID) (neighbor.Session, bool)
 }
 
 type Sender interface {
@@ -30,6 +41,7 @@ type Engine struct {
 	id      neighbor.RouterID
 	fib     *fib.Store
 	links   LinkTable
+	resolve LinkResolver
 	send    Sender
 	local   NetworkMatch
 	hook    func(Hop) error
@@ -50,8 +62,47 @@ func New(o Options) (*Engine, error) {
 	if !o.Router.Valid() || o.FIB == nil || o.Links == nil || o.Sender == nil || o.Local == nil {
 		return nil, fmt.Errorf("probe engine requires local router, FIB, links and endpoint")
 	}
-	return &Engine{id: o.Router, fib: o.FIB, links: o.Links, send: o.Sender,
-		local: o.Local, hook: o.BeforeSend, pending: make(map[string]pending)}, nil
+	e := &Engine{id: o.Router, fib: o.FIB, links: o.Links, send: o.Sender,
+		local: o.Local, hook: o.BeforeSend, pending: make(map[string]pending)}
+	e.resolve, _ = o.Links.(LinkResolver)
+	return e, nil
+}
+
+// LinkUp reports whether the selected first hop is reachable. With an explicit
+// link identity the exact session is required; otherwise any live session to
+// the peer will do.
+func (e *Engine) LinkUp(peer neighbor.RouterID, link neighbor.LinkID) bool {
+	if e.resolve != nil {
+		if link != "" {
+			s, ok := e.resolve.Link(peer, link)
+			return ok && s.Up
+		}
+		return e.resolve.PeerUp(peer)
+	}
+	if link != "" {
+		return false
+	}
+	s, ok := e.links.Session(peer)
+	return ok && s.Up
+}
+
+func (e *Engine) linkGeneration(peer neighbor.RouterID, link neighbor.LinkID) uint64 {
+	if e.resolve != nil {
+		if link != "" {
+			if s, ok := e.resolve.Link(peer, link); ok && s.Up {
+				return s.Generation
+			}
+			return 0
+		}
+		if s, ok := e.resolve.PeerSession(peer); ok && s.Up {
+			return s.Generation
+		}
+		return 0
+	}
+	if s, ok := e.links.Session(peer); ok && s.Up {
+		return s.Generation
+	}
+	return 0
 }
 
 func (e *Engine) Send(ctx context.Context, f fib.Flow, limit int, payload []byte) (Trace, error) {
@@ -102,8 +153,11 @@ func (e *Engine) Handle(packet neighbor.Packet) error {
 		if err != nil {
 			return err
 		}
-		if len(req.Hops) == 0 || req.Hops[len(req.Hops)-1].Router != packet.From ||
-			req.Hops[len(req.Hops)-1].Decision.NextHop != e.id {
+		if len(req.Hops) == 0 {
+			return fmt.Errorf("probe request has no recorded hops")
+		}
+		last := req.Hops[len(req.Hops)-1]
+		if last.Router != packet.From || last.Decision.NextHop != e.id {
 			return fmt.Errorf("probe did not come from its recorded previous hop")
 		}
 		return e.ForwardOne(packet.From, req)
@@ -132,17 +186,19 @@ func (e *Engine) ForwardOne(from neighbor.RouterID, p Request) error {
 	if err != nil {
 		return err
 	}
-	hop := Hop{Router: e.id, Previous: from, Decision: pick}
+	// Link records the identified adjacency this request arrived on, which is
+	// the previous hop's selected outgoing link. The origin has no ingress link.
+	ingress := neighbor.LinkID("")
+	if from != "" {
+		ingress = p.Hops[len(p.Hops)-1].Decision.NextLink
+	}
+	hop := Hop{Router: e.id, Previous: from, Link: ingress, Decision: pick}
 	if pick.NextHop != "" {
-		if session, ok := e.links.Session(pick.NextHop); ok && session.Up {
-			hop.Session = session.Generation
-		}
+		hop.Session = e.linkGeneration(pick.NextHop, pick.NextLink)
 	}
 	p.Hops = append(p.Hops, hop)
-	if from != "" {
-		if session, found := e.links.Session(from); !found || !session.Up {
-			return e.finish(p, LinkDown, "ingress adjacency is unavailable")
-		}
+	if from != "" && !e.LinkUp(from, ingress) {
+		return e.finish(p, LinkDown, "ingress adjacency is unavailable")
 	}
 	switch {
 	case !pick.Found:

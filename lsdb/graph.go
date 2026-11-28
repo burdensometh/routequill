@@ -9,6 +9,7 @@ import (
 type Edge struct {
 	From neighbor.RouterID `json:"from"`
 	To   neighbor.RouterID `json:"to"`
+	Link neighbor.LinkID   `json:"link,omitempty"`
 	Cost uint32            `json:"cost"`
 }
 
@@ -82,10 +83,10 @@ func project(slots map[neighbor.RouterID]slot, previous *GraphView) *GraphView {
 		g.nodes = append(g.nodes, id)
 		for _, l := range current.ad.Links {
 			other, ok := slots[l.Peer]
-			if !ok || !other.live || !claims(other.ad, id) {
+			if !ok || !other.live || !claims(other.ad, id, l.Link) {
 				continue
 			}
-			e := Edge{From: id, To: l.Peer, Cost: l.Cost}
+			e := Edge{From: id, To: l.Peer, Link: l.Link, Cost: l.Cost}
 			g.out[id] = append(g.out[id], e)
 			g.all = append(g.all, e)
 		}
@@ -114,16 +115,15 @@ func project(slots map[neighbor.RouterID]slot, previous *GraphView) *GraphView {
 	return g
 }
 
-func claims(ad Advertisement, id neighbor.RouterID) bool {
-	_, found := slices.BinarySearchFunc(ad.Links, id, func(l Adjacency, id neighbor.RouterID) int {
-		switch {
-		case l.Peer < id:
-			return -1
-		case l.Peer > id:
+func claims(ad Advertisement, id neighbor.RouterID, link neighbor.LinkID) bool {
+	_, found := slices.BinarySearchFunc(ad.Links, Adjacency{Peer: id, Link: link}, func(l Adjacency, want Adjacency) int {
+		if l.Peer != want.Peer {
+			if l.Peer < want.Peer {
+				return -1
+			}
 			return 1
-		default:
-			return 0
 		}
+		return neighbor.CompareLinkIDs(l.Link, want.Link)
 	})
 	return found
 }

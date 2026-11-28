@@ -53,6 +53,13 @@ func matches(s neighbor.Session, stamp Scope) bool {
 	return s.Up && stamp.Boot == s.Incarnation && stamp.Greeting >= s.FirstSequence && stamp.Greeting != 0
 }
 
+// peerMatches accepts a relayed message from any live session of the peer.
+// Advertisements and inventories are peer-level, so a reopened parallel link
+// with an older greeting still accepts a message stamped for a sibling link.
+func (n *Node) peerMatches(peer neighbor.RouterID, stamp Scope) bool {
+	return n.links.AnyScope(peer, func(s neighbor.Session) bool { return matches(s, stamp) })
+}
+
 func (n *Node) Advertisements() OriginsStatus {
 	mark := n.db.Snapshot().Watermarks()
 	sync := n.syncView.Load()
@@ -96,23 +103,20 @@ func (n *Node) advertise(to neighbor.RouterID, ad lsdb.Envelope, now time.Time) 
 }
 
 func (n *Node) syncAll() {
-	for _, s := range n.links.Sessions() {
-		if s.Up {
-			n.inventory(s.Peer)
-		}
+	for _, peer := range n.links.Peers(true) {
+		n.inventory(peer)
 	}
 }
 
 func (n *Node) handleInventory(p neighbor.Packet, now time.Time) error {
-	session, ok := n.links.Session(p.From)
-	if !ok || !session.Up {
+	if !n.links.PeerUp(p.From) {
 		return nil
 	}
 	var frame InventoryFrame
 	if err := neighbor.DecodeJSON(bytes.NewReader(p.Body), 2<<20, &frame); err != nil {
 		return err
 	}
-	if !matches(session, frame.Scope) {
+	if !n.peerMatches(p.From, frame.Scope) {
 		n.syncCounts.StaleSession++
 		return nil
 	}

@@ -9,12 +9,18 @@ import (
 	"routequill/neighbor"
 )
 
+type FirstEdge struct {
+	Router neighbor.RouterID `json:"router"`
+	Link   neighbor.LinkID   `json:"link,omitempty"`
+}
+
 type Path struct {
 	Node         neighbor.RouterID   `json:"node"`
 	Reachable    bool                `json:"reachable"`
 	Distance     uint64              `json:"distance,omitempty"`
 	Predecessors []neighbor.RouterID `json:"predecessors,omitempty"`
 	FirstHops    []neighbor.RouterID `json:"first_hops,omitempty"`
+	FirstEdges   []FirstEdge         `json:"first_edges,omitempty"`
 }
 
 type Stats struct {
@@ -48,6 +54,7 @@ func (p *Paths) ExplainPath(id neighbor.RouterID) Path {
 	if path, ok := p.byRouter[id]; ok {
 		path.Predecessors = slices.Clone(path.Predecessors)
 		path.FirstHops = slices.Clone(path.FirstHops)
+		path.FirstEdges = slices.Clone(path.FirstEdges)
 		return path
 	}
 	return Path{Node: id}
@@ -88,22 +95,57 @@ func Calculate(g *lsdb.GraphView, root neighbor.RouterID) (*Paths, error) {
 				return
 			}
 			first := path.FirstHops
+			firstEdges := path.FirstEdges
 			if c.id == root {
 				first = []neighbor.RouterID{e.To}
+				firstEdges = []FirstEdge{{Router: e.To, Link: e.Link}}
 			}
 			if !found || previous.Distance > cost {
 				result.byRouter[e.To] = Path{Node: e.To, Reachable: true, Distance: cost,
-					Predecessors: []neighbor.RouterID{c.id}, FirstHops: slices.Clone(first)}
+					Predecessors: []neighbor.RouterID{c.id}, FirstHops: slices.Clone(first),
+					FirstEdges: slices.Clone(firstEdges)}
 				heap.Push(q, work{id: e.To, distance: cost})
 				return
 			}
 			// Positive weights guarantee all equal parents are expanded before To.
 			previous.Predecessors = merge(previous.Predecessors, []neighbor.RouterID{c.id})
-			previous.FirstHops = merge(previous.FirstHops, first)
+			// Deduplicate by full identity: parallel links to the same router are
+			// distinct first hops even though they share a router ID.
+			previous.FirstEdges = mergeEdges(previous.FirstEdges, firstEdges)
+			previous.FirstHops = firstHops(previous.FirstEdges)
 			result.byRouter[e.To] = previous
 		})
 	}
 	return result, nil
+}
+
+func mergeEdges(a, b []FirstEdge) []FirstEdge {
+	out := make([]FirstEdge, 0, len(a)+len(b))
+	for len(a) > 0 && len(b) > 0 {
+		switch order := compareFirstEdge(a[0], b[0]); {
+		case order < 0:
+			out = append(out, a[0])
+			a = a[1:]
+		case order > 0:
+			out = append(out, b[0])
+			b = b[1:]
+		default:
+			out = append(out, a[0])
+			a, b = a[1:], b[1:]
+		}
+	}
+	out = append(out, a...)
+	return append(out, b...)
+}
+
+func compareFirstEdge(x, y FirstEdge) int {
+	if x.Router != y.Router {
+		if x.Router < y.Router {
+			return -1
+		}
+		return 1
+	}
+	return neighbor.CompareLinkIDs(x.Link, y.Link)
 }
 
 func merge(a, b []neighbor.RouterID) []neighbor.RouterID {
@@ -123,6 +165,18 @@ func merge(a, b []neighbor.RouterID) []neighbor.RouterID {
 	}
 	out = append(out, a...)
 	return append(out, b...)
+}
+
+// firstHops projects the deduplicated first edges back to a router-only vector,
+// preserving one entry per distinct first hop for router-level consumers.
+func firstHops(edges []FirstEdge) []neighbor.RouterID {
+	out := make([]neighbor.RouterID, 0, len(edges))
+	for _, e := range edges {
+		if len(out) == 0 || out[len(out)-1] != e.Router {
+			out = append(out, e.Router)
+		}
+	}
+	return out
 }
 
 type work struct {

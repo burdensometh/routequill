@@ -151,8 +151,8 @@ func (l *Lab) validateChange(id neighbor.RouterID, change LocalChange) error {
 	switch change.Action {
 	case "up", "down", "cost":
 		peers := l.adjacent[id]
-		if _, ok := peers[change.Peer]; !ok {
-			return fmt.Errorf("router %s has no adjacency to %s", id, change.Peer)
+		if _, ok := peers[neighbor.LinkKey{Peer: change.Peer, Link: change.Link}]; !ok {
+			return fmt.Errorf("router %s has no adjacency to %s on link %q", id, change.Peer, change.Link)
 		}
 		if change.Action == "cost" && change.Cost == 0 {
 			return fmt.Errorf("link cost must be positive")

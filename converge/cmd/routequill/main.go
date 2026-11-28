@@ -16,8 +16,8 @@ const usage = `RouteQuill local link-state router
   routequill ctl -fabric DIR -router ID status|fib|graph|origins
   routequill ctl -fabric DIR -router ID path ROUTER
   routequill ctl -fabric DIR -router ID prefix NETWORK
-  routequill ctl -fabric DIR -router ID link PEER up|down
-  routequill ctl -fabric DIR -router ID link PEER cost METRIC
+  routequill ctl -fabric DIR -router ID link PEER up|down [LINK]
+  routequill ctl -fabric DIR -router ID link PEER cost METRIC [LINK]
   routequill ctl -fabric DIR -router ID announce NETWORK METRIC
   routequill ctl -fabric DIR -router ID withdraw NETWORK
   routequill ctl -fabric DIR -router ID probe DEST [SPORT [HOPS]]

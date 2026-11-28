@@ -18,14 +18,20 @@ type OriginPath struct {
 	PrefixCost uint32              `json:"prefix_cost"`
 	Total      uint64              `json:"total"`
 	FirstHops  []neighbor.RouterID `json:"first_hops,omitempty"`
+	FirstEdges []spf.FirstEdge     `json:"first_edges,omitempty"`
 }
 
+// Candidate is one installed prefix. NextHops and NextLinks are aligned: each
+// entry selects a neighbor over one independently identified parallel link.
+// NextLinks is omitted when every selected link is the implicit single link,
+// which keeps single-link images byte-for-byte compatible.
 type Candidate struct {
-	Prefix   netip.Prefix        `json:"prefix"`
-	Local    bool                `json:"local"`
-	Metric   uint64              `json:"metric"`
-	Origins  []neighbor.RouterID `json:"origins"`
-	NextHops []neighbor.RouterID `json:"next_hops,omitempty"`
+	Prefix    netip.Prefix        `json:"prefix"`
+	Local     bool                `json:"local"`
+	Metric    uint64              `json:"metric"`
+	Origins   []neighbor.RouterID `json:"origins"`
+	NextHops  []neighbor.RouterID `json:"next_hops,omitempty"`
+	NextLinks []neighbor.LinkID   `json:"next_links,omitempty"`
 }
 
 type Choice struct {
@@ -63,7 +69,7 @@ func Select(g *lsdb.GraphView, p *spf.Paths) (*Desired, error) {
 		} else {
 			choice.Considered = append(choice.Considered, OriginPath{
 				Origin: item.Origin, Distance: hops.Distance, PrefixCost: item.Cost, Total: total,
-				FirstHops: hops.FirstHops,
+				FirstHops: hops.FirstHops, FirstEdges: hops.FirstEdges,
 			})
 		}
 		d.choices[item.Network] = choice
@@ -82,6 +88,7 @@ func choose(root neighbor.RouterID, prefix netip.Prefix, origins []OriginPath) (
 		return Candidate{}, false
 	}
 	win := Candidate{Prefix: prefix, Metric: ^uint64(0)}
+	edges := newEdgeSet()
 	for _, p := range origins {
 		if p.Origin == root {
 			return Candidate{Prefix: prefix, Local: true, Metric: p.Total, Origins: []neighbor.RouterID{root}}, true
@@ -92,34 +99,86 @@ func choose(root neighbor.RouterID, prefix netip.Prefix, origins []OriginPath) (
 		if p.Total < win.Metric {
 			win.Metric = p.Total
 			win.Origins = nil
-			win.NextHops = nil
+			edges.reset()
 		}
 		win.Origins = append(win.Origins, p.Origin)
-		win.NextHops = append(win.NextHops, p.FirstHops...)
+		for _, e := range p.FirstEdges {
+			edges.add(e)
+		}
 	}
 	slices.Sort(win.Origins)
 	win.Origins = slices.Compact(win.Origins)
-	slices.Sort(win.NextHops)
-	win.NextHops = slices.Compact(win.NextHops)
-	orderHops(prefix, win.NextHops)
+	ordered := edges.order(prefix)
+	win.NextHops, win.NextLinks = ordered.split()
 	return win, len(win.NextHops) > 0
 }
 
-func orderHops(prefix netip.Prefix, hops []neighbor.RouterID) {
-	if len(hops) < 2 {
+type edgeSet struct {
+	seen map[spf.FirstEdge]bool
+	list []spf.FirstEdge
+}
+
+func newEdgeSet() *edgeSet { return &edgeSet{seen: make(map[spf.FirstEdge]bool)} }
+
+func (e *edgeSet) add(edge spf.FirstEdge) {
+	if e.seen[edge] {
 		return
 	}
-	keys := make(map[neighbor.RouterID][32]byte, len(hops))
-	for _, h := range hops {
-		keys[h] = sha256.Sum256([]byte(prefix.String() + "/" + string(h)))
+	e.seen[edge] = true
+	e.list = append(e.list, edge)
+}
+
+func (e *edgeSet) reset() {
+	e.seen = make(map[spf.FirstEdge]bool)
+	e.list = nil
+}
+
+// order returns the selected edges in the deterministic v1 flow order. The
+// hash key for the implicit single link is exactly the historical
+// "<prefix>/<router>" form, so existing ECMP assignments do not change.
+func (e *edgeSet) order(prefix netip.Prefix) *edgeSet {
+	keys := make(map[spf.FirstEdge][32]byte, len(e.list))
+	for _, edge := range e.list {
+		keys[edge] = edgeKey(prefix, edge)
 	}
-	slices.SortFunc(hops, func(a, b neighbor.RouterID) int {
+	slices.SortFunc(e.list, func(a, b spf.FirstEdge) int {
 		ka, kb := keys[a], keys[b]
 		if order := slices.Compare(ka[:], kb[:]); order != 0 {
 			return order
 		}
-		return cmp.Compare(a, b)
+		if a.Router != b.Router {
+			return cmp.Compare(a.Router, b.Router)
+		}
+		return neighbor.CompareLinkIDs(a.Link, b.Link)
 	})
+	return e
+}
+
+func edgeKey(prefix netip.Prefix, edge spf.FirstEdge) [32]byte {
+	key := prefix.String() + "/" + string(edge.Router)
+	if edge.Link != "" {
+		key += "/" + string(edge.Link)
+	}
+	return sha256.Sum256([]byte(key))
+}
+
+// split produces the aligned next-hop and next-link vectors. The link vector is
+// nil unless at least one selected edge has an explicit identity.
+func (e *edgeSet) split() ([]neighbor.RouterID, []neighbor.LinkID) {
+	hops := make([]neighbor.RouterID, 0, len(e.list))
+	links := make([]neighbor.LinkID, 0, len(e.list))
+	named := false
+	for _, edge := range e.list {
+		hops = append(hops, edge.Router)
+		links = append(links, edge.Link)
+		if edge.Link != "" {
+			named = true
+		}
+	}
+	if !named {
+		return hops, nil
+	}
+	return hops, links
 }
 
 func ComparePrefix(a, b netip.Prefix) int {
@@ -138,6 +197,7 @@ func (d *Desired) ExplainPrefix(p netip.Prefix) (Choice, bool) {
 	ch.Considered = slices.Clone(ch.Considered)
 	for i := range ch.Considered {
 		ch.Considered[i].FirstHops = slices.Clone(ch.Considered[i].FirstHops)
+		ch.Considered[i].FirstEdges = slices.Clone(ch.Considered[i].FirstEdges)
 	}
 	ch.Unreachable = slices.Clone(ch.Unreachable)
 	return ch, true
@@ -157,10 +217,12 @@ func (d *Desired) Candidates() []Candidate {
 func CloneCandidate(c Candidate) Candidate {
 	c.Origins = slices.Clone(c.Origins)
 	c.NextHops = slices.Clone(c.NextHops)
+	c.NextLinks = slices.Clone(c.NextLinks)
 	return c
 }
 
 func Equal(a, b Candidate) bool {
 	return a.Prefix == b.Prefix && a.Local == b.Local && a.Metric == b.Metric &&
-		slices.Equal(a.Origins, b.Origins) && slices.Equal(a.NextHops, b.NextHops)
+		slices.Equal(a.Origins, b.Origins) && slices.Equal(a.NextHops, b.NextHops) &&
+		slices.Equal(a.NextLinks, b.NextLinks)
 }

@@ -88,3 +88,54 @@ func BenchmarkPrefixBurst(b *testing.B) {
 		}
 	}
 }
+
+func TestParallelLinksProduceDistinctNextLinks(t *testing.T) {
+	d := lsdb.New()
+	dst := netip.MustParsePrefix("198.51.100.0/24")
+	ad := []neighbor.Prefix{{Network: dst}}
+	apply(t, d, "A", 1, []lsdb.Adjacency{
+		{Peer: "B", Link: "l1", Cost: 10},
+		{Peer: "B", Link: "l2", Cost: 10},
+	}, nil)
+	apply(t, d, "B", 1, []lsdb.Adjacency{
+		{Peer: "A", Link: "l1", Cost: 10},
+		{Peer: "A", Link: "l2", Cost: 10},
+	}, ad)
+	g := d.Snapshot()
+	p, err := spf.Calculate(g, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Select(g, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice, ok := s.ExplainPrefix(dst)
+	if !ok || !choice.Valid {
+		t.Fatalf("choice %+v", choice)
+	}
+	w := choice.Winner
+	if len(w.NextHops) != 2 || len(w.NextLinks) != 2 {
+		t.Fatalf("expected two link-qualified next hops: %+v", w)
+	}
+	if w.NextLinks[0] == w.NextLinks[1] {
+		t.Fatalf("next links are not distinct: %+v", w)
+	}
+	for _, hop := range w.NextHops {
+		if hop != "B" {
+			t.Fatalf("unexpected next hop %q", hop)
+		}
+	}
+	// Removing one link's reciprocal claim leaves a single next link.
+	apply(t, d, "B", 2, []lsdb.Adjacency{{Peer: "A", Link: "l2", Cost: 10}}, ad)
+	g = d.Snapshot()
+	p, _ = spf.Calculate(g, "A")
+	s, err = Select(g, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice, _ = s.ExplainPrefix(dst)
+	if len(choice.Winner.NextLinks) != 1 || choice.Winner.NextLinks[0] != "l2" {
+		t.Fatalf("surviving link was not selected alone: %+v", choice.Winner)
+	}
+}
