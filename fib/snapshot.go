@@ -112,7 +112,11 @@ func (s *Snapshot) Lookup(f Flow) (Decision, error) {
 		result.Metric = c.Metric
 		result.Origins = slices.Clone(c.Origins)
 		if !c.Local {
-			result.NextHop = c.NextHops[flowGroup(f, len(c.NextHops))]
+			if c.HashVersion == HashV2 {
+				result.NextHop = rendezvousHop(f, c.NextHops)
+			} else {
+				result.NextHop = c.NextHops[flowGroup(f, len(c.NextHops))]
+			}
 		}
 		return result, nil
 	}
@@ -186,7 +190,13 @@ func validateCandidate(c route.Candidate, root neighbor.RouterID) error {
 		if len(c.Origins) != 1 || c.Origins[0] != root || len(c.NextHops) != 0 {
 			return fmt.Errorf("local route must deliver at its own router")
 		}
+		if c.HashVersion != 0 {
+			return fmt.Errorf("local route cannot select a flow hash")
+		}
 		return nil
+	}
+	if c.HashVersion != 0 && c.HashVersion != HashV2 {
+		return fmt.Errorf("unsupported per-prefix hash version %d", c.HashVersion)
 	}
 	if len(c.NextHops) == 0 || slices.Contains(c.Origins, root) {
 		return fmt.Errorf("remote route requires next hops and remote sources")

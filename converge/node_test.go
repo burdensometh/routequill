@@ -35,13 +35,33 @@ func runNode(t *testing.T, config neighbor.Config, root neighbor.RouterID, base 
 	}
 	stop := make(chan error, 1)
 	go func() { stop <- n.Run(context.Background()) }()
+	key := nodeKey{base: base, id: root}
+	if previous, ok := runningNodes[key]; ok {
+		previous.Close()
+	}
+	runningNodes[key] = n
 	t.Cleanup(func() {
 		n.Close()
 		if err := <-stop; err != nil {
 			t.Errorf("run %s: %v", root, err)
 		}
+		delete(runningNodes, key)
 	})
 	return n
+}
+
+// restartNode stops the node owning the durable state directory and starts a
+// fresh process on the same directories, exactly like an operator restart.
+func restartNode(t *testing.T, config neighbor.Config, base string, root neighbor.RouterID) *Node {
+	t.Helper()
+	key := nodeKey{base: base, id: root}
+	previous, ok := runningNodes[key]
+	if !ok {
+		t.Fatalf("node %s is not running", root)
+	}
+	previous.Close()
+	delete(runningNodes, key)
+	return runNode(t, config, root, base, Hooks{})
 }
 
 func eventually(t *testing.T, fn func() bool) {

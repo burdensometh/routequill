@@ -326,11 +326,24 @@ func (n *Node) calculate(g *lsdb.GraphView) (*Calculation, error) {
 	if err != nil {
 		return nil, err
 	}
-	desired, err := route.Select(g, p)
+	desired, err := route.Select(g, p, route.SelectOptions{LowMigration: lowMigrationPrefixes(g)})
 	if err != nil {
 		return nil, err
 	}
 	return &Calculation{Graph: g, Paths: p, Desired: desired}, nil
+}
+
+// lowMigrationPrefixes collects the prefixes whose origin advertised the
+// low-migration policy. The policy is part of the distributed prefix view, so
+// every router applies the same mapping to the same enabled prefix.
+func lowMigrationPrefixes(g *lsdb.GraphView) []netip.Prefix {
+	var out []netip.Prefix
+	g.EachPrefix(func(item lsdb.AnnouncedPrefix) {
+		if item.LowMigration {
+			out = append(out, item.Network)
+		}
+	})
+	return out
 }
 
 func (n *Node) Reconcile(c *Calculation) (fib.Receipt, error) {

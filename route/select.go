@@ -26,6 +26,9 @@ type Candidate struct {
 	Metric   uint64              `json:"metric"`
 	Origins  []neighbor.RouterID `json:"origins"`
 	NextHops []neighbor.RouterID `json:"next_hops,omitempty"`
+	// HashVersion selects the flow-to-hop mapping. Zero means the v1 modulo
+	// hash; 2 enables low-migration HRW forwarding for this prefix.
+	HashVersion int `json:"hash_version,omitempty"`
 }
 
 type Choice struct {
@@ -37,17 +40,37 @@ type Choice struct {
 }
 
 type Desired struct {
-	Router   neighbor.RouterID
-	Revision lsdb.Revision
-	choices  map[netip.Prefix]Choice
-	ordered  []netip.Prefix
+	Router       neighbor.RouterID
+	Revision     lsdb.Revision
+	lowMigration map[netip.Prefix]struct{}
+	choices      map[netip.Prefix]Choice
+	ordered      []netip.Prefix
 }
 
-func Select(g *lsdb.GraphView, p *spf.Paths) (*Desired, error) {
+// SelectOptions carries local forwarding policy that is independent of the
+// distributed link-state view. LowMigration lists prefixes whose ECMP vectors
+// use the v2 low-migration flow mapping; every other prefix keeps v1.
+type SelectOptions struct {
+	LowMigration []netip.Prefix
+}
+
+func Select(g *lsdb.GraphView, p *spf.Paths, opts ...SelectOptions) (*Desired, error) {
 	if g == nil || p == nil || g.Revision() != p.Revision() {
 		return nil, fmt.Errorf("route selection requires the same graph and SPF view")
 	}
-	d := &Desired{Router: p.Root(), Revision: g.Revision(), choices: make(map[netip.Prefix]Choice)}
+	var policy SelectOptions
+	if len(opts) > 1 {
+		return nil, fmt.Errorf("route selection accepts at most one options value")
+	}
+	if len(opts) == 1 {
+		policy = opts[0]
+	}
+	d := &Desired{Router: p.Root(), Revision: g.Revision(),
+		lowMigration: make(map[netip.Prefix]struct{}, len(policy.LowMigration)),
+		choices:      make(map[netip.Prefix]Choice)}
+	for _, prefix := range policy.LowMigration {
+		d.lowMigration[prefix.Masked()] = struct{}{}
+	}
 	cache := make(map[neighbor.RouterID]spf.Path)
 	g.EachPrefix(func(item lsdb.AnnouncedPrefix) {
 		choice := d.choices[item.Network]
@@ -70,6 +93,11 @@ func Select(g *lsdb.GraphView, p *spf.Paths) (*Desired, error) {
 	})
 	for p, choice := range d.choices {
 		choice.Winner, choice.Valid = choose(d.Router, p, choice.Considered)
+		if choice.Valid && !choice.Winner.Local {
+			if _, enabled := d.lowMigration[p.Masked()]; enabled {
+				choice.Winner.HashVersion = 2
+			}
+		}
 		d.choices[p] = choice
 		d.ordered = append(d.ordered, p)
 	}
@@ -162,5 +190,6 @@ func CloneCandidate(c Candidate) Candidate {
 
 func Equal(a, b Candidate) bool {
 	return a.Prefix == b.Prefix && a.Local == b.Local && a.Metric == b.Metric &&
-		slices.Equal(a.Origins, b.Origins) && slices.Equal(a.NextHops, b.NextHops)
+		slices.Equal(a.Origins, b.Origins) && slices.Equal(a.NextHops, b.NextHops) &&
+		a.HashVersion == b.HashVersion
 }

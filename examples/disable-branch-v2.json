@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "name": "disable B to D and await installed routes",
+      "router": "B",
+      "change": {"action": "down", "peer": "D"},
+      "await": true
+    },
+    {
+      "name": "the v2 C-bound flow keeps its healthy first hop",
+      "verify": {
+        "version": 1,
+        "probes": [
+          {
+            "name": "v2-survives-on-C",
+            "start": "A",
+            "flow": {
+              "source": "192.0.2.10",
+              "destination": "198.51.100.7",
+              "source_port": 16000,
+              "destination_port": 33434,
+              "protocol": 17
+            },
+            "limit": 8,
+            "outcome": "delivered",
+            "terminal": "D",
+            "first_hop": "C"
+          }
+        ]
+      }
+    }
+  ]
+}

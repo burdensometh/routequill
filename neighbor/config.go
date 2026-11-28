@@ -36,6 +36,9 @@ func (id RouterID) Valid() bool {
 type Prefix struct {
 	Network netip.Prefix `json:"network"`
 	Cost    uint32       `json:"cost"`
+	// LowMigration opts this prefix into the v2 low-migration ECMP flow
+	// mapping on every router that installs it. Absent means v1.
+	LowMigration bool `json:"low_migration,omitempty"`
 }
 
 func ParseNetwork(raw string) (netip.Prefix, error) {

@@ -30,7 +30,13 @@ func planned(t testing.TB, s *Store, d *lsdb.Database) *Plan {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := route.Select(g, p)
+	var enabled []netip.Prefix
+	g.EachPrefix(func(item lsdb.AnnouncedPrefix) {
+		if item.LowMigration {
+			enabled = append(enabled, item.Network)
+		}
+	})
+	r, err := route.Select(g, p, route.SelectOptions{LowMigration: enabled})
 	if err != nil {
 		t.Fatal(err)
 	}
