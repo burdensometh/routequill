@@ -19,6 +19,13 @@ func inspect(args []string, out io.Writer) error {
 		}
 		return emit(out, report)
 	}
+	if len(args) == 2 && args[0] == "recovery" {
+		view, err := lsdb.InspectRecovery(args[1])
+		if err != nil {
+			return err
+		}
+		return emit(out, view)
+	}
 	if len(args) > 0 && args[0] == "compare" {
 		return compareFiles(args[1:], out)
 	}
@@ -26,7 +33,7 @@ func inspect(args []string, out io.Writer) error {
 		return timeline(args[1:], out)
 	}
 	if len(args) != 2 {
-		return fmt.Errorf("inspect requires fib|journal FILE")
+		return fmt.Errorf("inspect requires fib|journal|recovery FILE")
 	}
 	f, err := os.Open(args[1])
 	if err != nil {

@@ -122,7 +122,12 @@ func (n *Node) openResources(r neighbor.Router) error {
 	for _, r := range n.cfg.Routers {
 		n.allowed[r.ID] = n.cfg.Adjacent(r.ID)
 	}
-	n.db, err = lsdb.Open(n.stateDir, n.hooks.Journal)
+	// Wrap in a closure so the clock is evaluated when the v2 settlement runs,
+	// not when the options struct is built: a bare method value would freeze at
+	// the single instant Open was entered.
+	n.db, err = lsdb.OpenWith(n.stateDir, lsdb.OpenOptions{Hooks: n.hooks.Journal, Clock: func() time.Time {
+		return n.clock.Now()
+	}})
 	if err != nil {
 		return err
 	}

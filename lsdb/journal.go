@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"routequill/neighbor"
 )
@@ -36,7 +37,15 @@ type Checkpoint struct {
 }
 
 type JournalHooks struct {
-	BeforeConfirm func(Checkpoint) error
+	BeforeConfirm  func(Checkpoint) error
+	BeforeRecovery func(RecoveryRecord) error
+}
+
+// OpenOptions tunes journal recovery. Clock supplies the wall-clock instant at
+// which a v1 journal is settled into its v2 remaining-lifetime ledger.
+type OpenOptions struct {
+	Hooks JournalHooks
+	Clock func() time.Time
 }
 
 type journal struct {
@@ -48,6 +57,10 @@ type journal struct {
 }
 
 func Open(dir string, hooks JournalHooks) (*Database, error) {
+	return OpenWith(dir, OpenOptions{Hooks: hooks})
+}
+
+func OpenWith(dir string, opts OpenOptions) (*Database, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -65,7 +78,16 @@ func Open(dir string, hooks JournalHooks) (*Database, error) {
 		f.Close()
 		return nil, err
 	}
-	db.journal = &journal{file: f, path: checkpointPath, index: cp.Index, offset: cp.Confirmed, hooks: hooks}
+	// Only a journal that actually contains confirmed v1 advertisements needs
+	// a remaining-lifetime settlement. An empty directory must not acquire a
+	// migration mark before its first event is ever written.
+	if opts.Clock != nil && cp.Index > 0 {
+		if _, err := db.migrateLifetime(dir, cp, opts.Clock(), opts.Hooks); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
+	db.journal = &journal{file: f, path: checkpointPath, index: cp.Index, offset: cp.Confirmed, hooks: opts.Hooks}
 	return db, nil
 }
 
