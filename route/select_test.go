@@ -57,6 +57,51 @@ func TestOriginCostAndEqualSourceUnion(t *testing.T) {
 	}
 }
 
+func TestExplicitTerminationWinsSamePrefix(t *testing.T) {
+	d := lsdb.New()
+	dst := netip.MustParsePrefix("198.51.100.0/24")
+	apply(t, d, "A", 1, []lsdb.Adjacency{{Peer: "B", Cost: 4}}, nil)
+	apply(t, d, "B", 1, []lsdb.Adjacency{{Peer: "A", Cost: 4}}, []neighbor.Prefix{{Network: dst}})
+	g := d.Snapshot()
+	p, err := spf.Calculate(g, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := SelectWithPolicy(g, p, []netip.Prefix{dst})
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice, ok := s.ExplainPrefix(dst)
+	if !ok || !choice.Valid || !choice.Winner.Terminate || choice.Winner.Local || len(choice.Winner.NextHops) != 0 {
+		t.Fatalf("termination did not win: %+v", choice)
+	}
+	if len(choice.Considered) != 1 || choice.Considered[0].Origin != "B" {
+		t.Fatalf("remote candidate no longer explained: %+v", choice)
+	}
+	found := false
+	for _, c := range s.Candidates() {
+		if c.Prefix == dst {
+			found = c.Terminate
+		}
+	}
+	if !found {
+		t.Fatal("terminate candidate missing from installed set")
+	}
+	quiet := netip.MustParsePrefix("203.0.113.0/24")
+	s, err = SelectWithPolicy(g, p, []netip.Prefix{quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice, ok = s.ExplainPrefix(quiet)
+	if !ok || !choice.Valid || !choice.Winner.Terminate || len(choice.Considered) != 0 {
+		t.Fatalf("termination without any announced candidate: %+v", choice)
+	}
+	unmasked := netip.MustParsePrefix("203.0.113.7/24")
+	if _, err := SelectWithPolicy(g, p, []netip.Prefix{unmasked}); err == nil {
+		t.Fatal("noncanonical termination accepted")
+	}
+}
+
 func BenchmarkPrefixBurst(b *testing.B) {
 	d := lsdb.New()
 	var routes []neighbor.Prefix

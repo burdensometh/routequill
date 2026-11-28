@@ -113,6 +113,52 @@ func TestLongestMatchV1AndCommitBoundary(t *testing.T) {
 	}
 }
 
+func TestTerminateRouteLookupAndRestore(t *testing.T) {
+	dir := t.TempDir()
+	s, _, err := Open(dir, "A", Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	less := neighbor.Prefix{Network: netip.MustParsePrefix("198.51.0.0/16")}
+	more := neighbor.Prefix{Network: netip.MustParsePrefix("198.51.100.0/24")}
+	d := lsdb.New()
+	add(t, d, "A", 1, nil, lsdb.Adjacency{Peer: "B", Cost: 2})
+	add(t, d, "B", 1, []neighbor.Prefix{less, more}, lsdb.Adjacency{Peer: "A", Cost: 2})
+	g := d.Snapshot()
+	paths, err := spf.Calculate(g, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, err := route.SelectWithPolicy(g, paths, []netip.Prefix{more.Network})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.BuildPlan(desired, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Commit(plan); err != nil {
+		t.Fatal(err)
+	}
+	inside, err := s.Snapshot().Lookup(f("198.51.100.7"))
+	if err != nil || !inside.Found || !inside.Terminate || inside.Prefix != more.Network ||
+		inside.NextHop != "" || inside.Local {
+		t.Fatalf("terminated lookup: %+v %v", inside, err)
+	}
+	outside, err := s.Snapshot().Lookup(f("198.51.7.7"))
+	if err != nil || !outside.Found || outside.Terminate || outside.Prefix != less.Network || outside.NextHop != "B" {
+		t.Fatalf("less specific lookup: %+v %v", outside, err)
+	}
+	reopened, rec, err := Open(dir, "A", Hooks{})
+	if err != nil || !rec.Recovered {
+		t.Fatalf("restore: %+v %v", rec, err)
+	}
+	again, err := reopened.Snapshot().Lookup(f("198.51.100.7"))
+	if err != nil || !again.Found || !again.Terminate || again.Prefix != more.Network {
+		t.Fatalf("restored termination: %+v %v", again, err)
+	}
+}
+
 func testLookup(t *testing.T, s *Snapshot, address, prefix string, hop neighbor.RouterID) {
 	t.Helper()
 	got, err := s.Lookup(f(address))

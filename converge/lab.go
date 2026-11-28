@@ -243,7 +243,7 @@ func (l *Lab) validateCase(test LabCase) error {
 			}
 		}
 		switch p.Outcome {
-		case probe.Delivered, probe.NoEndpoint, probe.NoRoute, probe.HopsExceeded, probe.LinkDown:
+		case probe.Delivered, probe.NoEndpoint, probe.NoRoute, probe.HopsExceeded, probe.LinkDown, probe.Terminated:
 		default:
 			return fmt.Errorf("lab probe %s has invalid outcome", p.Name)
 		}

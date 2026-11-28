@@ -158,6 +158,160 @@ func TestOlderCalculationCannotInstallAfterNewInput(t *testing.T) {
 	}
 }
 
+func terminationConfig() neighbor.Config {
+	return neighbor.Config{Version: 1, HelloMS: 30, HoldMS: 180, RefreshMS: 15_000, LifetimeMS: 45_000,
+		Routers: []neighbor.Router{
+			{ID: "A"},
+			{ID: "B", Prefixes: []neighbor.Prefix{{Network: netip.MustParsePrefix("198.51.0.0/16")}}},
+			{ID: "D", Prefixes: []neighbor.Prefix{{Network: netip.MustParsePrefix("198.51.100.0/24")}}},
+		},
+		Links: []neighbor.Link{{A: "A", B: "B", AToB: 5, BToA: 5}, {A: "A", B: "D", AToB: 5, BToA: 5}}}
+}
+
+func terminationFlows() (inside, outside fib.Flow) {
+	inside = fib.Flow{Source: netip.MustParseAddr("192.0.2.7"), Destination: netip.MustParseAddr("198.51.100.7"), Protocol: 17}
+	outside = fib.Flow{Source: netip.MustParseAddr("192.0.2.7"), Destination: netip.MustParseAddr("198.51.7.7"), Protocol: 17}
+	return inside, outside
+}
+
+func TestExplicitTerminationOverridesRemoteCandidate(t *testing.T) {
+	p24 := netip.MustParsePrefix("198.51.100.0/24")
+	p16 := netip.MustParsePrefix("198.51.0.0/16")
+	cfg := terminationConfig()
+	dir := shortDirectory(t)
+	a := runNode(t, cfg, "A", dir, Hooks{})
+	b := runNode(t, cfg, "B", dir, Hooks{})
+	d := runNode(t, cfg, "D", dir, Hooks{})
+	inside, outside := terminationFlows()
+	change := func(c LocalChange) ActionReceipt {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		rec, err := a.Change(ctx, c)
+		if err != nil {
+			t.Fatalf("change %+v: %v", c, err)
+		}
+		return rec
+	}
+	probeFlow := func(f fib.Flow) probe.Trace {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		trace, err := a.Probe(ctx, f, 8, []byte("routequill-terminate-test"))
+		if err != nil {
+			t.Fatalf("probe: %v", err)
+		}
+		return trace
+	}
+	eventually(t, func() bool {
+		in, _ := a.Lookup(inside)
+		out, _ := a.Lookup(outside)
+		return in.Found && in.Prefix == p24 && in.NextHop == "D" && !in.Terminate &&
+			out.Found && out.Prefix == p16 && out.NextHop == "B"
+	})
+	if rec := change(LocalChange{Action: "terminate", Network: p24}); !rec.Changed || !rec.Advertised {
+		t.Fatalf("terminate not installed: %+v", rec)
+	}
+	eventually(t, func() bool {
+		got, _ := a.Lookup(inside)
+		return got.Found && got.Terminate && got.Prefix == p24 && got.NextHop == ""
+	})
+	if stopped := probeFlow(inside); stopped.Result != probe.Terminated || stopped.At != "A" ||
+		len(stopped.Hops) != 1 || !stopped.Hops[0].Decision.Terminate || stopped.Detail == "" {
+		t.Fatalf("terminated probe: %+v", stopped)
+	}
+	if forwarded := probeFlow(outside); forwarded.Result != probe.Delivered || forwarded.At != "B" ||
+		forwarded.Hops[len(forwarded.Hops)-1].Decision.Prefix != p16 {
+		t.Fatalf("outside /24 must follow the /16: %+v", forwarded)
+	}
+	change(LocalChange{Action: "unterminate", Network: p24})
+	eventually(t, func() bool {
+		got, _ := a.Lookup(inside)
+		return got.Found && !got.Terminate && got.Prefix == p24 && got.NextHop == "D"
+	})
+	if restored := probeFlow(inside); restored.Result != probe.Delivered || restored.At != "D" {
+		t.Fatalf("normal /24 not restored: %+v", restored)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := d.Change(ctx, LocalChange{Action: "withdraw", Network: p24}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool {
+		got, _ := a.Lookup(inside)
+		relay, _ := b.Lookup(inside)
+		return got.Found && got.Prefix == p16 && got.NextHop == "B" && relay.Found && relay.Local
+	})
+	if fallback := probeFlow(inside); fallback.Result != probe.Delivered || fallback.At != "B" {
+		t.Fatalf("withdrawn /24 must fall through to the /16: %+v", fallback)
+	}
+}
+
+func TestTerminationSurvivesRestart(t *testing.T) {
+	p24 := netip.MustParsePrefix("198.51.100.0/24")
+	cfg := terminationConfig()
+	dir := shortDirectory(t)
+	runNode(t, cfg, "B", dir, Hooks{})
+	runNode(t, cfg, "D", dir, Hooks{})
+	inside, _ := terminationFlows()
+	change := func(n *Node, c LocalChange) {
+		t.Helper()
+		eventually(t, func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := n.Change(ctx, c)
+			return err == nil
+		})
+	}
+	probeFlow := func(n *Node, f fib.Flow) probe.Trace {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		trace, err := n.Probe(ctx, f, 8, []byte("routequill-restart-test"))
+		if err != nil {
+			t.Fatalf("probe: %v", err)
+		}
+		return trace
+	}
+	start := func() *Node {
+		n, err := Open(Options{Config: cfg, Router: "A", FabricDir: filepath.Join(dir, "wire"),
+			StateDir: filepath.Join(dir, "A")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop := make(chan error, 1)
+		go func() { stop <- n.Run(context.Background()) }()
+		t.Cleanup(func() {
+			n.Close()
+			if err := <-stop; err != nil {
+				t.Errorf("restart run: %v", err)
+			}
+		})
+		return n
+	}
+	first := start()
+	eventually(t, func() bool {
+		got, _ := first.Lookup(inside)
+		return got.Found && got.NextHop == "D"
+	})
+	change(first, LocalChange{Action: "terminate", Network: p24})
+	eventually(t, func() bool {
+		got, _ := first.Lookup(inside)
+		return got.Found && got.Terminate
+	})
+	first.Close()
+	second := start()
+	eventually(t, func() bool {
+		got, _ := second.Lookup(inside)
+		return got.Found && got.Terminate && got.Prefix == p24
+	})
+	if stopped := probeFlow(second, inside); stopped.Result != probe.Terminated || stopped.At != "A" {
+		t.Fatalf("termination not preserved across restart: %+v", stopped)
+	}
+	change(second, LocalChange{Action: "unterminate", Network: p24})
+	eventually(t, func() bool {
+		got, _ := second.Lookup(inside)
+		return got.Found && !got.Terminate && got.NextHop == "D"
+	})
+}
 func TestProcessClaimsDoNotOverwriteOtherNode(t *testing.T) {
 	base := shortDirectory(t)
 	cfg := neighbor.Config{Version: 1, HelloMS: 30, HoldMS: 180, RefreshMS: 300, LifetimeMS: 900,

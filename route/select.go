@@ -21,11 +21,12 @@ type OriginPath struct {
 }
 
 type Candidate struct {
-	Prefix   netip.Prefix        `json:"prefix"`
-	Local    bool                `json:"local"`
-	Metric   uint64              `json:"metric"`
-	Origins  []neighbor.RouterID `json:"origins"`
-	NextHops []neighbor.RouterID `json:"next_hops,omitempty"`
+	Prefix    netip.Prefix        `json:"prefix"`
+	Local     bool                `json:"local"`
+	Terminate bool                `json:"terminate,omitempty"`
+	Metric    uint64              `json:"metric"`
+	Origins   []neighbor.RouterID `json:"origins"`
+	NextHops  []neighbor.RouterID `json:"next_hops,omitempty"`
 }
 
 type Choice struct {
@@ -44,6 +45,13 @@ type Desired struct {
 }
 
 func Select(g *lsdb.GraphView, p *spf.Paths) (*Desired, error) {
+	return SelectWithPolicy(g, p, nil)
+}
+
+// SelectWithPolicy overlays explicit local terminations on the announced
+// candidates. A termination wins over any candidate for the exact same
+// prefix; less specific routes still cover addresses outside it.
+func SelectWithPolicy(g *lsdb.GraphView, p *spf.Paths, terminations []netip.Prefix) (*Desired, error) {
 	if g == nil || p == nil || g.Revision() != p.Revision() {
 		return nil, fmt.Errorf("route selection requires the same graph and SPF view")
 	}
@@ -72,6 +80,19 @@ func Select(g *lsdb.GraphView, p *spf.Paths) (*Desired, error) {
 		choice.Winner, choice.Valid = choose(d.Router, p, choice.Considered)
 		d.choices[p] = choice
 		d.ordered = append(d.ordered, p)
+	}
+	for _, t := range terminations {
+		if err := (neighbor.Prefix{Network: t}).Validate(); err != nil {
+			return nil, fmt.Errorf("invalid local termination: %w", err)
+		}
+		choice, known := d.choices[t]
+		choice.Prefix = t
+		choice.Winner = Candidate{Prefix: t, Terminate: true, Origins: []neighbor.RouterID{d.Router}}
+		choice.Valid = true
+		d.choices[t] = choice
+		if !known {
+			d.ordered = append(d.ordered, t)
+		}
 	}
 	slices.SortFunc(d.ordered, ComparePrefix)
 	return d, nil
@@ -161,6 +182,6 @@ func CloneCandidate(c Candidate) Candidate {
 }
 
 func Equal(a, b Candidate) bool {
-	return a.Prefix == b.Prefix && a.Local == b.Local && a.Metric == b.Metric &&
+	return a.Prefix == b.Prefix && a.Local == b.Local && a.Terminate == b.Terminate && a.Metric == b.Metric &&
 		slices.Equal(a.Origins, b.Origins) && slices.Equal(a.NextHops, b.NextHops)
 }

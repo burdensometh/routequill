@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "name": "terminate the /24 locally on A",
+      "router": "A",
+      "change": {"action": "terminate", "network": "198.51.100.0/24"},
+      "await": true
+    },
+    {
+      "name": "probe hits the local termination while the /16 still forwards",
+      "verify": {
+        "version": 1,
+        "probes": [
+          {
+            "name": "terminated-at-A",
+            "start": "A",
+            "flow": {
+              "source": "192.0.2.10",
+              "destination": "198.51.100.7",
+              "source_port": 12000,
+              "destination_port": 33434,
+              "protocol": 17
+            },
+            "limit": 8,
+            "outcome": "terminated",
+            "terminal": "A"
+          },
+          {
+            "name": "outside-via-/16",
+            "start": "A",
+            "flow": {
+              "source": "192.0.2.10",
+              "destination": "198.51.7.7",
+              "source_port": 12000,
+              "destination_port": 33434,
+              "protocol": 17
+            },
+            "limit": 8,
+            "outcome": "delivered",
+            "terminal": "B",
+            "first_hop": "B"
+          }
+        ]
+      }
+    },
+    {
+      "name": "remove the termination and await the normal /24",
+      "router": "A",
+      "change": {"action": "unterminate", "network": "198.51.100.0/24"},
+      "await": true
+    },
+    {
+      "name": "verify the remote /24 candidate is restored",
+      "verify": {
+        "version": 1,
+        "probes": [
+          {
+            "name": "restored-to-D",
+            "start": "A",
+            "flow": {
+              "source": "192.0.2.10",
+              "destination": "198.51.100.7",
+              "source_port": 12000,
+              "destination_port": 33434,
+              "protocol": 17
+            },
+            "limit": 8,
+            "outcome": "delivered",
+            "terminal": "D"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -160,6 +160,8 @@ func (l *Lab) validateChange(id neighbor.RouterID, change LocalChange) error {
 		return nil
 	case "announce", "withdraw":
 		return (neighbor.Prefix{Network: change.Network, Cost: change.Cost}).Validate()
+	case "terminate", "unterminate":
+		return (neighbor.Prefix{Network: change.Network}).Validate()
 	default:
 		return fmt.Errorf("unknown local action %q", change.Action)
 	}

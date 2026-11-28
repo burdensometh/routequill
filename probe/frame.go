@@ -20,6 +20,7 @@ const (
 	LinkDown     Outcome = "link-down"
 	HopsExceeded Outcome = "hop-limit"
 	NoEndpoint   Outcome = "no-endpoint"
+	Terminated   Outcome = "terminated"
 )
 
 const MaxHops = 32
@@ -87,7 +88,7 @@ func checkTrace(t Trace, from neighbor.RouterID) error {
 		return fmt.Errorf("invalid probe trace")
 	}
 	switch t.Result {
-	case Delivered, NoRoute, LinkDown, HopsExceeded, NoEndpoint:
+	case Delivered, NoRoute, LinkDown, HopsExceeded, NoEndpoint, Terminated:
 	default:
 		return fmt.Errorf("unknown probe outcome")
 	}
@@ -96,6 +97,9 @@ func checkTrace(t Trace, from neighbor.RouterID) error {
 	}
 	if t.Result == Delivered && !t.Hops[len(t.Hops)-1].Decision.Local {
 		return fmt.Errorf("delivery requires a local destination")
+	}
+	if t.Result == Terminated && !t.Hops[len(t.Hops)-1].Decision.Terminate {
+		return fmt.Errorf("termination requires an explicit terminate decision")
 	}
 	return nil
 }

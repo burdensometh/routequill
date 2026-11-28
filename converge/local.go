@@ -21,11 +21,12 @@ type LocalLink struct {
 }
 
 type LocalState struct {
-	Version     int               `json:"version"`
-	Router      neighbor.RouterID `json:"router"`
-	Incarnation uint64            `json:"incarnation"`
-	Links       []LocalLink       `json:"links"`
-	Prefixes    []neighbor.Prefix `json:"prefixes"`
+	Version      int               `json:"version"`
+	Router       neighbor.RouterID `json:"router"`
+	Incarnation  uint64            `json:"incarnation"`
+	Links        []LocalLink       `json:"links"`
+	Prefixes     []neighbor.Prefix `json:"prefixes"`
+	Terminations []netip.Prefix    `json:"terminations,omitempty"`
 }
 
 func loadLocal(path string, router neighbor.Router, costs map[neighbor.RouterID]uint32) (*LocalState, error) {
@@ -50,6 +51,7 @@ func loadLocal(path string, router neighbor.Router, costs map[neighbor.RouterID]
 	}
 	slices.SortFunc(state.Links, func(a, b LocalLink) int { return orderID(a.Peer, b.Peer) })
 	orderPrefixes(state.Prefixes)
+	orderNetworks(state.Terminations)
 	return &state, nil
 }
 
@@ -76,6 +78,19 @@ func validateLocal(s LocalState, root neighbor.RouterID, allowed map[neighbor.Ro
 		}
 		nets[n.Network] = true
 	}
+	if len(s.Terminations) > neighbor.MaxPrefixes {
+		return fmt.Errorf("too many local terminations")
+	}
+	ends := make(map[netip.Prefix]bool)
+	for _, t := range s.Terminations {
+		if err := (neighbor.Prefix{Network: t}).Validate(); err != nil {
+			return fmt.Errorf("invalid local termination: %w", err)
+		}
+		if ends[t] {
+			return fmt.Errorf("repeated local termination %s", t)
+		}
+		ends[t] = true
+	}
 	return nil
 }
 
@@ -99,6 +114,15 @@ func orderPrefixes(p []neighbor.Prefix) {
 	})
 }
 
+func orderNetworks(p []netip.Prefix) {
+	slices.SortFunc(p, func(a, b netip.Prefix) int {
+		if order := a.Addr().Compare(b.Addr()); order != 0 {
+			return order
+		}
+		return a.Bits() - b.Bits()
+	})
+}
+
 func (s *LocalState) contains(a netip.Addr) bool {
 	for _, p := range s.Prefixes {
 		if p.Network.Contains(a) {
@@ -112,6 +136,7 @@ func (s *LocalState) clone() *LocalState {
 	out := *s
 	out.Links = slices.Clone(s.Links)
 	out.Prefixes = slices.Clone(s.Prefixes)
+	out.Terminations = slices.Clone(s.Terminations)
 	return &out
 }
 
@@ -165,6 +190,27 @@ func stageChange(s *LocalState, e LocalChange) (*LocalState, bool, error) {
 				return next, false, nil
 			}
 			next.Prefixes[idx] = p
+		}
+		return next, true, nil
+	case "terminate", "unterminate":
+		p := neighbor.Prefix{Network: e.Network}
+		if err := p.Validate(); err != nil {
+			return nil, false, err
+		}
+		idx := slices.IndexFunc(next.Terminations, func(t netip.Prefix) bool { return t == p.Network })
+		if e.Action == "unterminate" {
+			if idx < 0 {
+				return next, false, nil
+			}
+			next.Terminations = slices.Delete(next.Terminations, idx, idx+1)
+		} else if idx < 0 {
+			if len(next.Terminations) >= neighbor.MaxPrefixes {
+				return nil, false, fmt.Errorf("local termination capacity reached")
+			}
+			next.Terminations = append(next.Terminations, p.Network)
+			orderNetworks(next.Terminations)
+		} else {
+			return next, false, nil
 		}
 		return next, true, nil
 	default:

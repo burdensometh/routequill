@@ -20,6 +20,7 @@ type Decision struct {
 	Found      bool                `json:"found"`
 	Prefix     netip.Prefix        `json:"prefix,omitempty"`
 	Local      bool                `json:"local"`
+	Terminate  bool                `json:"terminate,omitempty"`
 	Metric     uint64              `json:"metric,omitempty"`
 	NextHop    neighbor.RouterID   `json:"next_hop,omitempty"`
 	Origins    []neighbor.RouterID `json:"origins,omitempty"`
@@ -109,9 +110,10 @@ func (s *Snapshot) Lookup(f Flow) (Decision, error) {
 		result.Found = true
 		result.Prefix = p
 		result.Local = c.Local
+		result.Terminate = c.Terminate
 		result.Metric = c.Metric
 		result.Origins = slices.Clone(c.Origins)
-		if !c.Local {
+		if !c.Local && !c.Terminate {
 			result.NextHop = c.NextHops[flowGroup(f, len(c.NextHops))]
 		}
 		return result, nil
@@ -181,6 +183,12 @@ func validateCandidate(c route.Candidate, root neighbor.RouterID) error {
 		if !id.Valid() || (i > 0 && c.Origins[i-1] >= id) {
 			return fmt.Errorf("invalid or repeated origin")
 		}
+	}
+	if c.Terminate {
+		if c.Local || c.Metric != 0 || len(c.NextHops) != 0 || len(c.Origins) != 1 || c.Origins[0] != root {
+			return fmt.Errorf("terminate route must be a local action without next hops")
+		}
+		return nil
 	}
 	if c.Local {
 		if len(c.Origins) != 1 || c.Origins[0] != root || len(c.NextHops) != 0 {

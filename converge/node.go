@@ -326,7 +326,7 @@ func (n *Node) calculate(g *lsdb.GraphView) (*Calculation, error) {
 	if err != nil {
 		return nil, err
 	}
-	desired, err := route.Select(g, p)
+	desired, err := route.SelectWithPolicy(g, p, n.local.Load().Terminations)
 	if err != nil {
 		return nil, err
 	}

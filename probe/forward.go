@@ -147,6 +147,8 @@ func (e *Engine) ForwardOne(from neighbor.RouterID, p Request) error {
 	switch {
 	case !pick.Found:
 		return e.finish(p, NoRoute, "no matching installed prefix")
+	case pick.Terminate:
+		return e.finish(p, Terminated, "destination matches explicit local termination "+pick.Prefix.String())
 	case pick.Local && e.local(p.Flow.Destination):
 		return e.finish(p, Delivered, "")
 	case pick.Local:

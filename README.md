@@ -37,20 +37,23 @@ bin/routequill ctl -fabric /tmp/rq-lab -router B link D cost 35
 bin/routequill ctl -fabric /tmp/rq-lab -router B link D up
 bin/routequill ctl -fabric /tmp/rq-lab -router D withdraw 198.51.100.0/24
 bin/routequill ctl -fabric /tmp/rq-lab -router D announce 198.51.100.0/24 2
+bin/routequill ctl -fabric /tmp/rq-lab -router A terminate 198.51.100.0/24
+bin/routequill ctl -fabric /tmp/rq-lab -router A unterminate 198.51.100.0/24
 ```
 
-`graph` displays accepted topology, `origins` shows per-origin watermarks and session synchronization counts, and `fib` outputs the installed v1 image. `lookup` performs only the local choice. `probe` sends a test payload and receives a terminal trace. A successful trace contains the actual router IDs, matching prefixes, FIB generations and a payload digest. A terminal trace can also report missing routes, unavailable links, a missing local endpoint or an exhausted hop limit. A caller timeout means the caller did not receive a terminal response.
+`graph` displays accepted topology, `origins` shows per-origin watermarks and session synchronization counts, and `fib` outputs the installed v1 image. `lookup` performs only the local choice. `probe` sends a test payload and receives a terminal trace. A successful trace contains the actual router IDs, matching prefixes, FIB generations and a payload digest. A terminal trace can also report missing routes, unavailable links, a missing local endpoint, an explicit local termination or an exhausted hop limit. A caller timeout means the caller did not receive a terminal response.
 
 A `lab await` result requires all configured members to have active source vectors, locally installed views and the same graph and prefix contents for consecutive observations. Individual metadata revisions may continue to advance as neighbors refresh. `lab verify FILE` reads a v1 set of explicit flow expectations. `lab run FILE` accepts a v1 ordered scenario whose steps apply local changes, wait for convergence or run such expectations. A failed step reports the completed prefix of the scenario. Local operations are intentional durable changes, so start a fresh state directory for a repeatable run. `ctl verify FILE` checks only one node's specified flows and records its most recent result.
 
-`examples/disable-branch-v1.json` runs the link-down step against a fresh diamond. `examples/state-v1/` contains a captured v1 sample from a complete diamond run, ready for `inspect state` and journal replay.
+`examples/disable-branch-v1.json` runs the link-down step against a fresh diamond. `examples/terminate-branch-v1.json` installs a local termination on A, proves the /24 stops at A while the /16 still forwards, then removes it. `examples/state-v1/` contains a captured v1 sample from a complete diamond run, ready for `inspect state` and journal replay.
 
 ## Route and compatibility contracts
 
 - A greeting updates a configured local neighbor session, and older incarnations or duplicate greetings do not extend it. Relayed advertisements identify the session of their immediate sender. A source publishes a complete adjacency and prefix set indexed by its own incarnation and sequence. Duplicate contents do not create another revision at that version. Source rotation and expiry retain high watermarks, so a delayed old advertisement cannot resurrect a route.
 - A graph edge exists only after both live origins claim the neighbor pair. Costs remain directed. SPF uses positive costs and keeps all equal-cost predecessor and first-hop relations. Prefix selection compares path cost plus announcement cost within the same graph view, preferring an exact local origin. Longer prefixes win during lookup. A deterministic v1 order and flow hash select a next hop from each installed ECMP vector.
+- `terminate NETWORK` installs an explicit local termination. It is never announced to neighbors: at this node it wins over any announced candidate for the exact same prefix, while less specific routes still cover addresses outside it. A probe that matches reports `terminated` with the responsible prefix at this node. `unterminate NETWORK` removes the action and restores normal selection. Terminations persist in `local-v1.json`, so a restart keeps the installed action.
 - A node calculates on a pinned graph. An obsolete result cannot publish for a newer input. FIB publication atomically replaces a complete durable image, then exposes it to readers. Each probe hop uses one installed snapshot. Other routers may still be on different generations during convergence.
-- Persistent input consists of `local-v1.json` for persistent local operations and incarnation, `events-v1.jsonl` for accepted/expired source events, and `checkpoint-v1.json` for the confirmed byte/index boundary and high-water vector. `fib-v1.json` holds a complete installed image, route differences, prefix groups and digest. On startup the node recovers the confirmed prefix and removes an unconfirmed tail before accepting new events.
+- Persistent input consists of `local-v1.json` for persistent local operations (links, prefixes, terminations) and incarnation, `events-v1.jsonl` for accepted/expired source events, and `checkpoint-v1.json` for the confirmed byte/index boundary and high-water vector. `fib-v1.json` holds a complete installed image, route differences, prefix groups and digest. On startup the node recovers the confirmed prefix and removes an unconfirmed tail before accepting new events.
 - `inspect state DIR` reads a stopped node's v1 files and checks that its FIB links to an actual confirmed source view. `inspect journal FILE` verifies an exact event log. `inspect timeline JOURNAL FROM THROUGH` shows source revisions and resulting edge changes. `inspect compare OLD NEW` distinguishes forwarding changes from a new source view for images of the same router.
 
 ## Packages
@@ -60,7 +63,7 @@ A `lab await` result requires all configured members to have active source vecto
 | `neighbor` | `Load`, `ReceiveHello`, `AdvanceTime`, `OpenFabric` manage local config, sessions and framed Unix datagrams |
 | `lsdb` | `ApplyOrigin`, `Expire`, `Snapshot`, `ReplayV1` implement confirmed source state and immutable graph views |
 | `spf` | `Calculate`, `ExplainPath`, `ExplainProof` implement shortest paths and ECMP evidence |
-| `route` | `Select`, `ExplainPrefix` implement prefix selection independently of the installed table |
+| `route` | `Select`, `SelectWithPolicy`, `ExplainPrefix` implement prefix selection independently of the installed table |
 | `fib` | `BuildPlan`, `Commit`, `Restore`, `Lookup` implement persistent forwarding and read-side matching |
 | `probe` | `ForwardOne`, `Send`, `Check` implement actual test forwarding and observation |
 | `converge` | `Open`, `Run`, `OnEvent`, `Reconcile`, `Verify` coordinate state and expose local control |

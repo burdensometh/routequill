@@ -37,7 +37,7 @@ func (e *Engine) Check(ctx context.Context, request CheckRequest) (CheckResult, 
 		return CheckResult{}, fmt.Errorf("verification requires 1–%d flows", maxCheckFlows)
 	}
 	switch request.Expect {
-	case Delivered, NoRoute, LinkDown, HopsExceeded, NoEndpoint:
+	case Delivered, NoRoute, LinkDown, HopsExceeded, NoEndpoint, Terminated:
 	default:
 		return CheckResult{}, fmt.Errorf("unknown expected outcome")
 	}

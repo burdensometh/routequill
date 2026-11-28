@@ -53,7 +53,7 @@ func perform(ctx context.Context, call converge.Client, action string, args []st
 			key = "network"
 		}
 		return read(ctx, call, "/v1/"+action+"?"+key+"="+url.QueryEscape(args[0]))
-	case "link", "announce", "withdraw":
+	case "link", "announce", "withdraw", "terminate", "unterminate":
 		change, err := mutation(action, args)
 		if err != nil {
 			return nil, err
@@ -116,6 +116,17 @@ func mutation(action string, args []string) (converge.LocalChange, error) {
 		default:
 			return c, fmt.Errorf("link expects up, down or cost METRIC")
 		}
+	}
+	if action == "terminate" || action == "unterminate" {
+		if len(args) != 1 {
+			return c, fmt.Errorf("expected %s NETWORK", action)
+		}
+		p, err := neighbor.ParseNetwork(args[0])
+		if err != nil {
+			return c, err
+		}
+		c.Network = p
+		return c, nil
 	}
 	if (action == "announce" && len(args) != 2) || (action == "withdraw" && len(args) != 1) {
 		return c, fmt.Errorf("expected announce NETWORK METRIC or withdraw NETWORK")
