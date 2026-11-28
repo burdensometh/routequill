@@ -82,6 +82,10 @@ func (c Control) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if requireMethod(w, r, http.MethodGet) {
 			answer(w, c.Node.Installed())
 		}
+	case "/v1/fibv2":
+		if requireMethod(w, r, http.MethodGet) {
+			answer(w, c.Node.InstalledV2())
+		}
 	case "/v1/graph":
 		if !requireMethod(w, r, http.MethodGet) {
 			return

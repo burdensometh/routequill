@@ -39,7 +39,7 @@ func control(ctx context.Context, args []string, out, errout io.Writer) error {
 
 func perform(ctx context.Context, call converge.Client, action string, args []string) (any, error) {
 	switch action {
-	case "status", "fib", "graph", "origins":
+	case "status", "fib", "fibv2", "graph", "origins":
 		if len(args) != 0 {
 			return nil, fmt.Errorf("%s requires no operands", action)
 		}

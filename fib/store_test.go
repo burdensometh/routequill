@@ -108,8 +108,8 @@ func TestLongestMatchV1AndCommitBoundary(t *testing.T) {
 	if err != nil || diff.SameForwarding || diff.Summary.Removed != 1 || len(diff.Changes) != 1 {
 		t.Fatalf("comparison: %+v %v", diff, err)
 	}
-	if info, err := os.Stat(filepath.Join(dir, ImageName)); err != nil || info.Size() == 0 {
-		t.Fatal("v1 FIB was not written")
+	if info, err := os.Stat(filepath.Join(dir, ImageNameV2)); err != nil || info.Size() == 0 {
+		t.Fatal("v2 FIB was not written")
 	}
 }
 

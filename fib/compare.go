@@ -36,15 +36,15 @@ type Difference struct {
 }
 
 func Compare(before, after *Snapshot, limit int) (Difference, error) {
-	if before == nil || after == nil || before.image.Router != after.image.Router {
+	if before == nil || after == nil || before.header().Router != after.header().Router {
 		return Difference{}, fmt.Errorf("FIB comparison requires images from the same router")
 	}
 	if limit < 0 || limit > neighbor.MaxPrefixes {
 		return Difference{}, fmt.Errorf("invalid comparison limit")
 	}
-	result := Difference{Router: before.image.Router, Before: before.Generation(), After: after.Generation(),
+	result := Difference{Router: before.header().Router, Before: before.Generation(), After: after.Generation(),
 		SameSource: before.Source() == after.Source(), Changes: make([]RouteChange, 0)}
-	mergeRoutes(before.image.Routes, after.image.Routes, func(kind ChangeKind, old, new *route.Candidate) {
+	mergeRoutes(before.candidates, after.candidates, func(kind ChangeKind, old, new *route.Candidate) {
 		switch kind {
 		case Added:
 			result.Summary.Added++
@@ -70,7 +70,7 @@ func Compare(before, after *Snapshot, limit int) (Difference, error) {
 		}
 		result.Changes = append(result.Changes, change)
 	})
-	result.SameForwarding = forwardingEqual(before.image.Routes, after.image.Routes)
+	result.SameForwarding = forwardingEqual(before.candidates, after.candidates)
 	equivalent := result.Summary.Added+result.Summary.Removed+result.Summary.Changed == 0
 	result.Summary.MetadataOnly = equivalent && !result.SameSource
 	result.Summary.NoChange = equivalent && result.SameSource

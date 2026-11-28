@@ -26,7 +26,7 @@ func inspect(args []string, out io.Writer) error {
 		return timeline(args[1:], out)
 	}
 	if len(args) != 2 {
-		return fmt.Errorf("inspect requires fib|journal FILE")
+		return fmt.Errorf("inspect requires fib|fibv2|journal FILE")
 	}
 	f, err := os.Open(args[1])
 	if err != nil {
@@ -39,7 +39,15 @@ func inspect(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		// The logical candidate view stays version-agnostic: shared groups are
+		// expanded inline so existing v1 consumers keep their exact shape.
 		return emit(out, im.Image())
+	case "fibv2":
+		im, err := fib.Restore(f)
+		if err != nil {
+			return err
+		}
+		return emit(out, im.ImageV2())
 	case "journal":
 		_, cp, err := lsdb.ReplayV1(f)
 		if err != nil {
@@ -47,7 +55,7 @@ func inspect(args []string, out io.Writer) error {
 		}
 		return emit(out, cp)
 	default:
-		return fmt.Errorf("inspect requires fib or journal")
+		return fmt.Errorf("inspect requires fib, fibv2 or journal")
 	}
 }
 

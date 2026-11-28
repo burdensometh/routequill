@@ -108,7 +108,8 @@ assert v["passed"]
 for r in v["results"]:
     print(r["name"], ">".join(h["router"] for h in r["trace"]["hops"]))
 PY
-ctl A fib > "$evidence/initial-fib-v1.json"
+ctl A fib > "$evidence/initial-fib.json"
+ctl A fibv2 > "$evidence/initial-fib-v2.json"
 ctl A probe 2001:db8:5::7 > "$evidence/ipv6-probe.json"
 python3 - "$evidence/ipv6-probe.json" <<'PY'
 import json,sys
@@ -138,9 +139,10 @@ assert_trace "$evidence/fallback-probe.json" delivered B A B
 echo '== reopen the router from the confirmed journal and FIB =='
 stop A
 "$binary" inspect journal "$work/A/events-v1.jsonl" > "$evidence/before-restart-checkpoint.json"
-"$binary" inspect fib "$work/A/fib-v1.json" > "$evidence/before-restart-fib-v1.json"
+"$binary" inspect fib "$work/A/fib-v2.json" > "$evidence/before-restart-fib.json"
+"$binary" inspect fibv2 "$work/A/fib-v2.json" > "$evidence/before-restart-fib-v2.json"
 "$binary" inspect state "$work/A" > "$evidence/before-restart-state.json"
-"$binary" inspect compare "$evidence/initial-fib-v1.json" "$work/A/fib-v1.json" 10 > "$evidence/fib-diff.json"
+"$binary" inspect compare "$evidence/initial-fib.json" "$work/A/fib-v2.json" 10 > "$evidence/fib-diff.json"
 start A
 wait_for_path C
 lab await > "$evidence/reopened-settled.json"
@@ -156,7 +158,7 @@ PY
 for id in A B C D; do stop "$id"; done
 cp "$work/A/events-v1.jsonl" "$evidence/events-v1.jsonl"
 cp "$work/A/checkpoint-v1.json" "$evidence/checkpoint-v1.json"
-cp "$work/A/fib-v1.json" "$evidence/fib-v1.json"
+cp "$work/A/fib-v2.json" "$evidence/fib-v2.json"
 cp "$work/A/local-v1.json" "$evidence/local-v1.json"
 "$binary" inspect timeline "$work/A/events-v1.jsonl" 1 10 > "$evidence/timeline.json"
 "$binary" inspect state "$work/A" > "$evidence/confirmed-state.json"

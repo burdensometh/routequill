@@ -95,6 +95,10 @@ func (n *Node) Graph() *lsdb.GraphView { return n.db.Snapshot() }
 
 func (n *Node) Installed() fib.ImageV1 { return n.fib.Snapshot().Image() }
 
+// InstalledV2 exposes the native group-referenced image, including the shared
+// first-hop group table and each route's group reference.
+func (n *Node) InstalledV2() fib.ImageV2 { return n.fib.Snapshot().ImageV2() }
+
 func (n *Node) ExplainPath(id neighbor.RouterID) (spf.Path, lsdb.Revision, error) {
 	p := n.calculation.Load()
 	if p == nil {
