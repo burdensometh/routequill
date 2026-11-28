@@ -34,6 +34,7 @@ type ImageV1 struct {
 	HashVersion int               `json:"hash_version"`
 	Install     Summary           `json:"install"`
 	Routes      []route.Candidate `json:"routes"`
+	Groups      []Group           `json:"groups,omitempty"`
 	Digest      string            `json:"sha256"`
 }
 
@@ -79,6 +80,10 @@ func (s *Snapshot) Image() ImageV1 {
 	value.Routes = slices.Clone(value.Routes)
 	for i, c := range value.Routes {
 		value.Routes[i] = route.CloneCandidate(c)
+	}
+	value.Groups = slices.Clone(value.Groups)
+	for i, g := range value.Groups {
+		value.Groups[i].Covered = slices.Clone(g.Covered)
 	}
 	return value
 }
@@ -151,6 +156,9 @@ func snapshot(img ImageV1) (*Snapshot, error) {
 		}
 		set[c.Prefix] = c
 	}
+	if err := validateGroups(img.Groups, set); err != nil {
+		return nil, err
+	}
 	sum, err := checkDigest(img)
 	if err != nil || sum != img.Digest {
 		return nil, fmt.Errorf("installed image checksum mismatch")
@@ -166,6 +174,41 @@ func validateInstall(summary Summary, rows int) error {
 	}
 	if summary.MetadataOnly && summary.Added+summary.Changed+summary.Removed != 0 {
 		return fmt.Errorf("metadata-only summary has route changes")
+	}
+	return nil
+}
+
+func validateGroups(groups []Group, routes map[netip.Prefix]route.Candidate) error {
+	if len(groups) > neighbor.MaxPrefixes {
+		return fmt.Errorf("excessive installed groups")
+	}
+	for i, g := range groups {
+		if err := (neighbor.Prefix{Network: g.Summary}).Validate(); err != nil {
+			return fmt.Errorf("installed group %d: %w", i+1, err)
+		}
+		if _, ok := routes[g.Summary]; !ok {
+			return fmt.Errorf("installed group %d summary is not an installed route", i+1)
+		}
+		if i > 0 && route.ComparePrefix(groups[i-1].Summary, g.Summary) >= 0 {
+			return fmt.Errorf("installed groups must be unique and canonical order")
+		}
+		if len(g.Covered) == 0 || len(g.Covered) > neighbor.MaxPrefixes {
+			return fmt.Errorf("installed group %d has invalid coverage", i+1)
+		}
+		for j, p := range g.Covered {
+			if err := (neighbor.Prefix{Network: p}).Validate(); err != nil {
+				return fmt.Errorf("installed group %d covered %d: %w", i+1, j+1, err)
+			}
+			if p.Bits() <= g.Summary.Bits() || !g.Summary.Contains(p.Addr()) {
+				return fmt.Errorf("installed group %d covers a prefix outside the summary", i+1)
+			}
+			if j > 0 && route.ComparePrefix(g.Covered[j-1], p) >= 0 {
+				return fmt.Errorf("installed group %d coverage must be unique and canonical order", i+1)
+			}
+			if _, ok := routes[p]; ok {
+				return fmt.Errorf("installed group %d covers an installed route", i+1)
+			}
+		}
 	}
 	return nil
 }

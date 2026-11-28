@@ -16,7 +16,7 @@ The demonstration starts four independent nodes in a fresh temporary topology. A
 
 ## Run your own local fixture
 
-Prepare a v1 topology like `examples/diamond-v1.json`. Each configured neighbor pair has two independently weighted directions. The same topology file identifies configured peers across routers. Select a short, private path for the fabric.
+Prepare a v1 topology like `examples/diamond-v1.json`. Each configured neighbor pair has two independently weighted directions. The same topology file identifies configured peers across routers. A router entry may set `"summarize": true` to condense its own installed table; `examples/summarize-v1.json` shows one. Select a short, private path for the fabric.
 
 ```sh
 bin/routequill check -config examples/diamond-v1.json
@@ -49,6 +49,7 @@ A `lab await` result requires all configured members to have active source vecto
 
 - A greeting updates a configured local neighbor session, and older incarnations or duplicate greetings do not extend it. Relayed advertisements identify the session of their immediate sender. A source publishes a complete adjacency and prefix set indexed by its own incarnation and sequence. Duplicate contents do not create another revision at that version. Source rotation and expiry retain high watermarks, so a delayed old advertisement cannot resurrect a route.
 - A graph edge exists only after both live origins claim the neighbor pair. Costs remain directed. SPF uses positive costs and keeps all equal-cost predecessor and first-hop relations. Prefix selection compares path cost plus announcement cost within the same graph view, preferring an exact local origin. Longer prefixes win during lookup. A deterministic v1 order and flow hash select a next hop from each installed ECMP vector.
+- A router configured with `summarize` condenses only its own installed table. Two sibling prefixes that completely cover their parent merge only when their delivery action and ordered first hops are identical; the summary carries that shared delivery with the best covered metric and the union of covered origins, and eligible summaries merge upward. A lookup against the condensed table selects the same delivery as longest match against the selected routes, including when the parent has a route of its own — the covering children always shadow it. Every original prefix stays individually explainable through `prefix`, the image records each summary's covered originals as prefix groups, and withdrawing a covered prefix dissolves the summary so it can never answer for withdrawn space.
 - A node calculates on a pinned graph. An obsolete result cannot publish for a newer input. FIB publication atomically replaces a complete durable image, then exposes it to readers. Each probe hop uses one installed snapshot. Other routers may still be on different generations during convergence.
 - Persistent input consists of `local-v1.json` for persistent local operations and incarnation, `events-v1.jsonl` for accepted/expired source events, and `checkpoint-v1.json` for the confirmed byte/index boundary and high-water vector. `fib-v1.json` holds a complete installed image, route differences, prefix groups and digest. On startup the node recovers the confirmed prefix and removes an unconfirmed tail before accepting new events.
 - `inspect state DIR` reads a stopped node's v1 files and checks that its FIB links to an actual confirmed source view. `inspect journal FILE` verifies an exact event log. `inspect timeline JOURNAL FROM THROUGH` shows source revisions and resulting edge changes. `inspect compare OLD NEW` distinguishes forwarding changes from a new source view for images of the same router.
@@ -61,7 +62,7 @@ A `lab await` result requires all configured members to have active source vecto
 | `lsdb` | `ApplyOrigin`, `Expire`, `Snapshot`, `ReplayV1` implement confirmed source state and immutable graph views |
 | `spf` | `Calculate`, `ExplainPath`, `ExplainProof` implement shortest paths and ECMP evidence |
 | `route` | `Select`, `ExplainPrefix` implement prefix selection independently of the installed table |
-| `fib` | `BuildPlan`, `Commit`, `Restore`, `Lookup` implement persistent forwarding and read-side matching |
+| `fib` | `BuildPlan`, `Commit`, `Restore`, `Lookup`, `Summarize` implement persistent forwarding and read-side matching |
 | `probe` | `ForwardOne`, `Send`, `Check` implement actual test forwarding and observation |
 | `converge` | `Open`, `Run`, `OnEvent`, `Reconcile`, `Verify` coordinate state and expose local control |
 

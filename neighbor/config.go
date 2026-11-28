@@ -54,8 +54,9 @@ func (p Prefix) Validate() error {
 }
 
 type Router struct {
-	ID       RouterID `json:"id"`
-	Prefixes []Prefix `json:"prefixes"`
+	ID        RouterID `json:"id"`
+	Prefixes  []Prefix `json:"prefixes"`
+	Summarize bool     `json:"summarize,omitempty"`
 }
 
 type Link struct {

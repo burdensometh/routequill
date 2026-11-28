@@ -53,18 +53,22 @@ type Hooks struct {
 }
 
 type Store struct {
-	router neighbor.RouterID
-	path   string
-	hooks  Hooks
-	mu     sync.Mutex
-	active atomic.Pointer[Snapshot]
+	router    neighbor.RouterID
+	path      string
+	hooks     Hooks
+	summarize bool
+	mu        sync.Mutex
+	active    atomic.Pointer[Snapshot]
 }
 
-func Open(dir string, root neighbor.RouterID, hooks Hooks) (*Store, Receipt, error) {
+// Open recovers the store for root. When the optional summarize flag
+// is true, each committed plan condenses eligible installed prefixes
+// with Summarize; the default keeps every selected route as is.
+func Open(dir string, root neighbor.RouterID, hooks Hooks, summarize ...bool) (*Store, Receipt, error) {
 	if !root.Valid() {
 		return nil, Receipt{}, fmt.Errorf("invalid FIB router")
 	}
-	store := &Store{router: root, hooks: hooks}
+	store := &Store{router: root, hooks: hooks, summarize: len(summarize) > 0 && summarize[0]}
 	if dir == "" {
 		return store, Receipt{}, nil
 	}
@@ -113,9 +117,14 @@ func (s *Store) BuildPlan(desired *route.Desired, g *lsdb.GraphView) (*Plan, err
 		return nil, fmt.Errorf("FIB requires desired routes for %s and the same input view", s.router)
 	}
 	old := s.active.Load()
+	routes := desired.Candidates()
+	var groups []Group
+	if s.summarize {
+		routes, groups = Summarize(routes)
+	}
 	next := &Plan{base: old.Generation(), image: ImageV1{
 		Version: 1, Router: s.router, Source: g.Revision(), Watermarks: g.Watermarks(), HashVersion: HashV1,
-		Routes: desired.Candidates(),
+		Routes: routes, Groups: groups,
 	}}
 	if old != nil && next.image.Source.View < old.image.Source.View {
 		return nil, ErrSuperseded

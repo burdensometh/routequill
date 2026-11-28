@@ -126,7 +126,7 @@ func (n *Node) openResources(r neighbor.Router) error {
 	if err != nil {
 		return err
 	}
-	store, rec, err := fib.Open(n.stateDir, n.id, n.hooks.FIB)
+	store, rec, err := fib.Open(n.stateDir, n.id, n.hooks.FIB, r.Summarize)
 	if err != nil {
 		return err
 	}
