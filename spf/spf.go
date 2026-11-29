@@ -20,18 +20,26 @@ type Path struct {
 type Stats struct {
 	Expanded int `json:"expanded_nodes"`
 	Scanned  int `json:"scanned_edges"`
+	// Diffed counts the directed edges that differed from the previous view
+	// during an incremental calculation and is zero for a full one.
+	Diffed int `json:"diffed_edges,omitempty"`
 }
 
 type Paths struct {
-	root     neighbor.RouterID
-	revision lsdb.Revision
-	byRouter map[neighbor.RouterID]Path
-	stats    Stats
+	root        neighbor.RouterID
+	revision    lsdb.Revision
+	byRouter    map[neighbor.RouterID]Path
+	stats       Stats
+	incremental bool
 }
 
 func (p *Paths) Root() neighbor.RouterID { return p.root }
 func (p *Paths) Revision() lsdb.Revision { return p.revision }
 func (p *Paths) Stats() Stats            { return p.stats }
+
+// Incremental reports whether the paths were derived from a previous view
+// rather than a full calculation.
+func (p *Paths) Incremental() bool { return p.incremental }
 
 func (p *Paths) Range(use func(Path)) {
 	ids := make([]neighbor.RouterID, 0, len(p.byRouter))

@@ -30,6 +30,7 @@ type GraphView struct {
 	revision   Revision
 	nodes      []neighbor.RouterID
 	out        map[neighbor.RouterID][]Edge
+	in         map[neighbor.RouterID][]Edge
 	all        []Edge
 	prefixes   []AnnouncedPrefix
 	watermarks []Watermark
@@ -58,14 +59,78 @@ func (g *GraphView) EachOutgoing(id neighbor.RouterID, use func(Edge)) {
 	}
 }
 
+func (g *GraphView) EachIncoming(id neighbor.RouterID, use func(Edge)) {
+	for _, e := range g.in[id] {
+		use(e)
+	}
+}
+
 func (g *GraphView) EachPrefix(use func(AnnouncedPrefix)) {
 	for _, p := range g.prefixes {
 		use(p)
 	}
 }
 
+// EdgeDelta lists the directed edges that differ between two graph views.
+// Added and Changed carry the newer cost, while Removed carries the older one.
+type EdgeDelta struct {
+	Added   []Edge
+	Removed []Edge
+	Changed []EdgeChange
+}
+
+// DiffEdges returns a stable, sorted delta from before to after. The views must
+// describe the same snapshot ordering, which every projected view does.
+func DiffEdges(before, after *GraphView) EdgeDelta {
+	var delta EdgeDelta
+	a, b := before.all, after.all
+	for len(a) > 0 && len(b) > 0 {
+		switch order := compareEdge(a[0], b[0]); {
+		case order < 0:
+			delta.Removed = append(delta.Removed, a[0])
+			a = a[1:]
+		case order > 0:
+			delta.Added = append(delta.Added, b[0])
+			b = b[1:]
+		default:
+			if a[0].Cost != b[0].Cost {
+				delta.Changed = append(delta.Changed, EdgeChange{Before: a[0], After: b[0]})
+			}
+			a, b = a[1:], b[1:]
+		}
+	}
+	delta.Removed = append(delta.Removed, a...)
+	delta.Added = append(delta.Added, b...)
+	return delta
+}
+
+// Affected returns the union of the directed endpoints named by the delta.
+func (d EdgeDelta) Affected() []neighbor.RouterID {
+	set := make(map[neighbor.RouterID]struct{})
+	for _, e := range d.Added {
+		set[e.From], set[e.To] = struct{}{}, struct{}{}
+	}
+	for _, e := range d.Removed {
+		set[e.From], set[e.To] = struct{}{}, struct{}{}
+	}
+	for _, e := range d.Changed {
+		set[e.Before.From], set[e.Before.To] = struct{}{}, struct{}{}
+		set[e.After.From], set[e.After.To] = struct{}{}, struct{}{}
+	}
+	ids := make([]neighbor.RouterID, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (d EdgeDelta) Empty() bool {
+	return len(d.Added) == 0 && len(d.Removed) == 0 && len(d.Changed) == 0
+}
+
 func project(slots map[neighbor.RouterID]slot, previous *GraphView) *GraphView {
-	g := &GraphView{out: make(map[neighbor.RouterID][]Edge)}
+	g := &GraphView{out: make(map[neighbor.RouterID][]Edge), in: make(map[neighbor.RouterID][]Edge)}
 	origins := make([]neighbor.RouterID, 0, len(slots))
 	for id := range slots {
 		origins = append(origins, id)
@@ -87,6 +152,7 @@ func project(slots map[neighbor.RouterID]slot, previous *GraphView) *GraphView {
 			}
 			e := Edge{From: id, To: l.Peer, Cost: l.Cost}
 			g.out[id] = append(g.out[id], e)
+			g.in[l.Peer] = append(g.in[l.Peer], e)
 			g.all = append(g.all, e)
 		}
 		for _, p := range current.ad.Prefixes {

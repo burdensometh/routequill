@@ -48,7 +48,8 @@ func Audit(input io.Reader, from, through uint64) (AuditReport, error) {
 			v.Origin = a.Origin
 			v.Version = &a.Version
 		}
-		v.Added, v.Removed, v.Changed = edgeDiff(before.all, after.all)
+		delta := DiffEdges(before, after)
+		v.Added, v.Removed, v.Changed = delta.Added, delta.Removed, delta.Changed
 		result.Events = append(result.Events, v)
 	})
 	if err != nil {
@@ -56,29 +57,6 @@ func Audit(input io.Reader, from, through uint64) (AuditReport, error) {
 	}
 	result.Checkpoint = cp
 	return result, nil
-}
-
-func edgeDiff(a, b []Edge) ([]Edge, []Edge, []EdgeChange) {
-	var added, removed []Edge
-	var changed []EdgeChange
-	for len(a) > 0 && len(b) > 0 {
-		switch order := compareEdge(a[0], b[0]); {
-		case order < 0:
-			removed = append(removed, a[0])
-			a = a[1:]
-		case order > 0:
-			added = append(added, b[0])
-			b = b[1:]
-		default:
-			if a[0].Cost != b[0].Cost {
-				changed = append(changed, EdgeChange{Before: a[0], After: b[0]})
-			}
-			a, b = a[1:], b[1:]
-		}
-	}
-	removed = append(removed, a...)
-	added = append(added, b...)
-	return added, removed, changed
 }
 
 func compareEdge(a, b Edge) int {

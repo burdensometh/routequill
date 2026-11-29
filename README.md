@@ -49,6 +49,7 @@ A `lab await` result requires all configured members to have active source vecto
 
 - A greeting updates a configured local neighbor session, and older incarnations or duplicate greetings do not extend it. Relayed advertisements identify the session of their immediate sender. A source publishes a complete adjacency and prefix set indexed by its own incarnation and sequence. Duplicate contents do not create another revision at that version. Source rotation and expiry retain high watermarks, so a delayed old advertisement cannot resurrect a route.
 - A graph edge exists only after both live origins claim the neighbor pair. Costs remain directed. SPF uses positive costs and keeps all equal-cost predecessor and first-hop relations. Prefix selection compares path cost plus announcement cost within the same graph view, preferring an exact local origin. Longer prefixes win during lookup. A deterministic v1 order and flow hash select a next hop from each installed ECMP vector.
+- Within one pinned graph, a node keeps the last settled SPF result and recomputes only the part of the tree that changed directed edges can disturb. Withdrawing an equivalent branch leaves distances intact but still refreshes first hops; lowering then raising one direction reproduces the per-generation distances and predecessors of a full calculation. The scheduler reports how many runs were incremental, expanded nodes and relaxed edges.
 - A node calculates on a pinned graph. An obsolete result cannot publish for a newer input. FIB publication atomically replaces a complete durable image, then exposes it to readers. Each probe hop uses one installed snapshot. Other routers may still be on different generations during convergence.
 - Persistent input consists of `local-v1.json` for persistent local operations and incarnation, `events-v1.jsonl` for accepted/expired source events, and `checkpoint-v1.json` for the confirmed byte/index boundary and high-water vector. `fib-v1.json` holds a complete installed image, route differences, prefix groups and digest. On startup the node recovers the confirmed prefix and removes an unconfirmed tail before accepting new events.
 - `inspect state DIR` reads a stopped node's v1 files and checks that its FIB links to an actual confirmed source view. `inspect journal FILE` verifies an exact event log. `inspect timeline JOURNAL FROM THROUGH` shows source revisions and resulting edge changes. `inspect compare OLD NEW` distinguishes forwarding changes from a new source view for images of the same router.
@@ -59,7 +60,7 @@ A `lab await` result requires all configured members to have active source vecto
 | --- | --- |
 | `neighbor` | `Load`, `ReceiveHello`, `AdvanceTime`, `OpenFabric` manage local config, sessions and framed Unix datagrams |
 | `lsdb` | `ApplyOrigin`, `Expire`, `Snapshot`, `ReplayV1` implement confirmed source state and immutable graph views |
-| `spf` | `Calculate`, `ExplainPath`, `ExplainProof` implement shortest paths and ECMP evidence |
+| `spf` | `Calculate`, `CalculateIncremental`, `ExplainPath`, `ExplainProof` implement shortest paths and ECMP evidence |
 | `route` | `Select`, `ExplainPrefix` implement prefix selection independently of the installed table |
 | `fib` | `BuildPlan`, `Commit`, `Restore`, `Lookup` implement persistent forwarding and read-side matching |
 | `probe` | `ForwardOne`, `Send`, `Check` implement actual test forwarding and observation |
@@ -71,7 +72,7 @@ A `lab await` result requires all configured members to have active source vecto
 go test -count=1 ./...
 go test -race -count=1 ./...
 go vet ./...
-go test -run '^$' -bench 'Benchmark(SparseEdgeRevision|PrefixBurst|MaskedLookup)$' -benchtime=1x -benchmem ./...
+go test -run '^$' -bench 'Benchmark(SparseEdgeRevision|SparseIncrementalRevision|PrefixBurst|MaskedLookup)$' -benchtime=1x -benchmem ./...
 ```
 
 Tests compare SPF against simple path enumeration and longest-prefix lookup against a slow mask scan. Controlled hooks pause before journal confirmation, FIB replacement, after FIB replacement, before a topology calculation and at a probe's forwarding boundary. The benchmark workloads include a 1,024-router sparse graph, 100,000 prefixes with a 64-prefix metric revision, and mixed-family masked lookups against a 100,001-entry table.

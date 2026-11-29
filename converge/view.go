@@ -18,6 +18,9 @@ type Calculation struct {
 	Graph   *lsdb.GraphView
 	Paths   *spf.Paths
 	Desired *route.Desired
+	// Incremental reports whether Paths was derived from the previous
+	// calculation rather than a full SPF run.
+	Incremental bool
 }
 
 type Hooks struct {
@@ -28,12 +31,15 @@ type Hooks struct {
 }
 
 type SchedulerView struct {
-	Requested  lsdb.Revision `json:"requested"`
-	Working    bool          `json:"working"`
-	Completed  lsdb.Revision `json:"completed"`
-	Runs       uint64        `json:"spf_runs"`
-	Superseded uint64        `json:"superseded"`
-	LastError  string        `json:"last_error,omitempty"`
+	Requested   lsdb.Revision `json:"requested"`
+	Working     bool          `json:"working"`
+	Completed   lsdb.Revision `json:"completed"`
+	Runs        uint64        `json:"spf_runs"`
+	Incremental uint64        `json:"spf_incremental"`
+	Expanded    uint64        `json:"spf_expanded_nodes"`
+	Relaxed     uint64        `json:"spf_relaxed_edges"`
+	Superseded  uint64        `json:"superseded"`
+	LastError   string        `json:"last_error,omitempty"`
 }
 
 type WireView struct {

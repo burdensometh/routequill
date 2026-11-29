@@ -322,15 +322,31 @@ func (n *Node) calculate(g *lsdb.GraphView) (*Calculation, error) {
 			return nil, err
 		}
 	}
-	p, err := spf.Calculate(g, n.id)
-	if err != nil {
-		return nil, err
+	// Reuse the last settled result when it was computed for the previous
+	// graph view and the root is unchanged. The incremental routine only
+	// re-expands the part of the tree the edge delta can disturb, and returns
+	// exactly what a full Calculate would for this view.
+	current := n.calculation.Load()
+	var p *spf.Paths
+	if current != nil && current.Paths != nil && current.Graph != nil {
+		next, err := spf.CalculateIncremental(current.Paths, current.Graph, g, n.id)
+		if err != nil {
+			return nil, err
+		}
+		p = next
+	}
+	if p == nil {
+		var err error
+		p, err = spf.Calculate(g, n.id)
+		if err != nil {
+			return nil, err
+		}
 	}
 	desired, err := route.Select(g, p)
 	if err != nil {
 		return nil, err
 	}
-	return &Calculation{Graph: g, Paths: p, Desired: desired}, nil
+	return &Calculation{Graph: g, Paths: p, Desired: desired, Incremental: p.Incremental()}, nil
 }
 
 func (n *Node) Reconcile(c *Calculation) (fib.Receipt, error) {
@@ -355,6 +371,11 @@ func (n *Node) install(result computeResult) {
 		return
 	}
 	n.calculation.Store(result.calculation)
+	if result.calculation.Incremental {
+		n.worker.Incremental++
+	}
+	n.worker.Expanded += uint64(result.calculation.Paths.Stats().Expanded)
+	n.worker.Relaxed += uint64(result.calculation.Paths.Stats().Scanned)
 	receipt, err := n.Reconcile(result.calculation)
 	if err != nil {
 		n.worker.LastError = err.Error()
