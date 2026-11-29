@@ -27,6 +27,10 @@ const usage = `RouteQuill local link-state router
   routequill inspect state DIR
   routequill inspect compare OLD NEW [LIMIT]
   routequill inspect timeline JOURNAL FROM THROUGH
+  routequill batch apply FILE -state DIR
+  routequill batch journal -state DIR
+  routequill batch audit -state DIR FROM THROUGH
+  routequill batch mark -state DIR BATCH
   routequill lab -config FILE -fabric DIR snapshot|await
   routequill lab -config FILE -fabric DIR verify CASE
   routequill lab -config FILE -fabric DIR run SCENARIO
@@ -51,6 +55,8 @@ func run(ctx context.Context, args []string, out, errout io.Writer) error {
 		return control(ctx, args[1:], out, errout)
 	case "inspect":
 		return inspect(args[1:], out)
+	case "batch":
+		return batch(args[1:], out)
 	case "lab":
 		return labCommand(ctx, args[1:], out, errout)
 	default:

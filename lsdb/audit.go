@@ -8,8 +8,13 @@ import (
 	"routequill/neighbor"
 )
 
+// EventView identifies one source event by its global journal index. Batched
+// events carry their batch identity and one-based position inside that batch,
+// so an audit can find every member of a batch even though it shares a frame.
 type EventView struct {
 	Index    uint64              `json:"index"`
+	Batch    string              `json:"batch_id,omitempty"`
+	Position int                 `json:"batch_position,omitempty"`
 	Kind     string              `json:"kind"`
 	Origin   neighbor.RouterID   `json:"origin,omitempty"`
 	Version  *Version            `json:"origin_version,omitempty"`
@@ -32,19 +37,26 @@ type AuditReport struct {
 	Events     []EventView `json:"events"`
 }
 
+// Audit reports every event whose global index lies in [from, through].
+// Events that share a v2 batch frame are reported individually, in order.
 func Audit(input io.Reader, from, through uint64) (AuditReport, error) {
-	if from == 0 || through < from || through-from >= 1024 {
-		return AuditReport{}, fmt.Errorf("journal audit supports 1–1024 consecutive events")
+	if from == 0 || through < from || through-from >= MaxBatchEvents {
+		return AuditReport{}, fmt.Errorf("journal audit supports 1–%d consecutive events", MaxBatchEvents)
 	}
 	result := AuditReport{From: from, Through: through, Events: []EventView{}}
-	_, cp, err := replay(input, func(frame Frame, before, after *GraphView) {
-		if frame.Index < from || frame.Index > through {
+	_, cp, err := replay(input, func(frame Frame, pos int, before, after *GraphView) {
+		index := frame.Index + uint64(pos)
+		if index < from || index > through {
 			return
 		}
-		v := EventView{Index: frame.Index, Kind: string(frame.Event.Kind),
-			Expired: slices.Clone(frame.Event.Expired), Revision: after.Revision()}
-		if frame.Event.Envelope != nil {
-			a := frame.Event.Envelope.Advertisement
+		e := frame.Events[pos]
+		v := EventView{Index: index, Batch: frame.Batch, Kind: string(e.Kind),
+			Expired: slices.Clone(e.Expired), Revision: after.Revision()}
+		if frame.Version == 2 {
+			v.Position = pos + 1
+		}
+		if e.Envelope != nil {
+			a := e.Envelope.Advertisement
 			v.Origin = a.Origin
 			v.Version = &a.Version
 		}

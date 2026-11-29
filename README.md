@@ -45,13 +45,28 @@ A `lab await` result requires all configured members to have active source vecto
 
 `examples/disable-branch-v1.json` runs the link-down step against a fresh diamond. `examples/state-v1/` contains a captured v1 sample from a complete diamond run, ready for `inspect state` and journal replay.
 
+## Batch source journal
+
+Several source events can be confirmed together on a stopped node's state directory. The document carries one identity shared by every member:
+
+```sh
+bin/routequill batch apply batch-v2.json -state ./var/A
+bin/routequill batch journal -state ./var/A
+bin/routequill batch audit -state ./var/A 14 15
+bin/routequill batch mark -state ./var/A pilot
+```
+
+A document is `{"version":2,"batch_id":"...","observed_at":"...","events":[...]}`; each event is an `apply` with an envelope or an `expire` with a member list. `observed_at` supplies a clock for events that omit one. `batch apply` claims the same state lock as `serve`, so a running node's files are never touched. `batch journal` lists confirmed identities and their digests, `batch audit` reports each member with its index and position, and `batch mark` tests one identity. A v1-only directory is upgraded on first open at the same byte watermark; the original v1 files are read, not rewritten. An implicit single event keeps the v1 record shape, so existing state stays byte-identical until a batch is actually submitted.
+
 ## Route and compatibility contracts
 
 - A greeting updates a configured local neighbor session, and older incarnations or duplicate greetings do not extend it. Relayed advertisements identify the session of their immediate sender. A source publishes a complete adjacency and prefix set indexed by its own incarnation and sequence. Duplicate contents do not create another revision at that version. Source rotation and expiry retain high watermarks, so a delayed old advertisement cannot resurrect a route.
 - A graph edge exists only after both live origins claim the neighbor pair. Costs remain directed. SPF uses positive costs and keeps all equal-cost predecessor and first-hop relations. Prefix selection compares path cost plus announcement cost within the same graph view, preferring an exact local origin. Longer prefixes win during lookup. A deterministic v1 order and flow hash select a next hop from each installed ECMP vector.
 - A node calculates on a pinned graph. An obsolete result cannot publish for a newer input. FIB publication atomically replaces a complete durable image, then exposes it to readers. Each probe hop uses one installed snapshot. Other routers may still be on different generations during convergence.
 - Persistent input consists of `local-v1.json` for persistent local operations and incarnation, `events-v1.jsonl` for accepted/expired source events, and `checkpoint-v1.json` for the confirmed byte/index boundary and high-water vector. `fib-v1.json` holds a complete installed image, route differences, prefix groups and digest. On startup the node recovers the confirmed prefix and removes an unconfirmed tail before accepting new events.
-- `inspect state DIR` reads a stopped node's v1 files and checks that its FIB links to an actual confirmed source view. `inspect journal FILE` verifies an exact event log. `inspect timeline JOURNAL FROM THROUGH` shows source revisions and resulting edge changes. `inspect compare OLD NEW` distinguishes forwarding changes from a new source view for images of the same router.
+- The source journal is batch-capable without a separate file. Confirmed v1 records stay at their original byte offsets and keep their source versions and results; new explicit batches append `version: 2` records in the same file, and the checkpoint version advances only when the first v2 record is confirmed. An implicit single event still writes the frozen v1 record shape, so an untouched directory remains byte-identical. `ReplayV1`, `ReplayV2` and `Replay` all read both shapes.
+- A v2 record carries a batch identity (`batch_id`), an ordered `events` array and a digest over both. Confirming a batch is one journal write, one fsync and one checkpoint replacement, so an interrupted append leaves an unconfirmed tail that recovery removes entirely; every member of the batch stays invisible until the checkpoint advances. Re-submitting the same identity with the same contents returns `duplicate` with `already_confirmed` and writes nothing; reusing the identity with different contents is refused with `ErrBatchConflict`. Because the identity is verified by replay, a stopped node can be asked which batches are confirmed without changing a byte.
+- `inspect state DIR` reads a stopped node's v1 files and checks that its FIB links to an actual confirmed source view. `inspect journal FILE` verifies an exact event log. `inspect timeline JOURNAL FROM THROUGH` shows source revisions and resulting edge changes. Each audited event reports its global index, batch identity, one-based position within the batch and the resulting revision, so every member of a batch is individually locatable. `inspect compare OLD NEW` distinguishes forwarding changes from a new source view for images of the same router.
 
 ## Packages
 
