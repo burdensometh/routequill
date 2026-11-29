@@ -52,16 +52,22 @@ type Node struct {
 	syncView     atomic.Pointer[OriginsStatus]
 	counters     wireCounters
 
-	initializing atomic.Bool
-	cancel       context.CancelFunc
-	runMu        sync.Mutex
-	stopping     bool
-	closed       chan struct{}
-	actions      chan actionRequest
-	network      chan neighbor.Packet
-	probes       chan neighbor.Packet
-	outgoing     chan outgoing
-	work         chan computeResult
+	// Repair delivery is counted on the outbound goroutine and folded into the
+	// event-loop-owned SyncView whenever a sync snapshot is published.
+	repairsDelivered     atomic.Uint64
+	repairBytesDelivered atomic.Uint64
+
+	initializing      atomic.Bool
+	cancel            context.CancelFunc
+	runMu             sync.Mutex
+	stopping          bool
+	closed            chan struct{}
+	actions           chan actionRequest
+	inventoryRequests chan inventoryRequest
+	network           chan neighbor.Packet
+	probes            chan neighbor.Packet
+	outgoing          chan outgoing
+	work              chan computeResult
 
 	// The event loop exclusively owns the following process state.
 	helloSequence  uint64
@@ -99,8 +105,10 @@ func Open(o Options) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{id: o.Router, cfg: o.Config, clock: o.Clock, hooks: o.Hooks, stateDir: stateDir, fabricDir: fabricDir,
-		closed: make(chan struct{}), actions: make(chan actionRequest, 64), network: make(chan neighbor.Packet, 128),
-		probes: make(chan neighbor.Packet, 128), outgoing: make(chan outgoing, 256), work: make(chan computeResult, 1)}
+		closed: make(chan struct{}), actions: make(chan actionRequest, 64),
+		inventoryRequests: make(chan inventoryRequest, 32),
+		network:           make(chan neighbor.Packet, 128),
+		probes:            make(chan neighbor.Packet, 128), outgoing: make(chan outgoing, 256), work: make(chan computeResult, 1)}
 	if err := n.openResources(r); err != nil {
 		n.closeResources()
 		return nil, err
@@ -260,6 +268,9 @@ func (n *Node) Run(parent context.Context) error {
 			}
 			rec, err := n.mutate(change.change, n.clock.Now())
 			change.result <- actionResult{receipt: rec, err: err}
+		case req := <-n.inventoryRequests:
+			n.inventory(req.peer)
+			close(req.done)
 		case result := <-n.work:
 			n.install(result)
 		}

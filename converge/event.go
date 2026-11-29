@@ -14,10 +14,12 @@ import (
 )
 
 type outgoing struct {
-	to   neighbor.RouterID
-	kind neighbor.MessageKind
-	at   time.Time
-	data any
+	to     neighbor.RouterID
+	kind   neighbor.MessageKind
+	at     time.Time
+	data   any
+	body   []byte
+	repair bool
 }
 
 func (n *Node) inbound(p neighbor.Packet) {
@@ -68,6 +70,11 @@ func (n *Node) queue(data outgoing) bool {
 }
 
 func (n *Node) writeOutbound(d outgoing) {
+	body := d.body
+	// Repair accounting is kept on the payload selected from the pinned database
+	// snapshot at queue time, so queued and delivered bytes reconcile exactly;
+	// the age re-encode below only advances transport metadata.
+	selected := len(body)
 	if a, ok := d.data.(AdvertisementFrame); ok {
 		a.Envelope.AgeMS += max(0, n.clock.Now().Sub(d.at)).Milliseconds()
 		if a.Envelope.AgeMS >= a.Envelope.Advertisement.ValidForMS {
@@ -75,8 +82,19 @@ func (n *Node) writeOutbound(d outgoing) {
 			return
 		}
 		d.data = a
+		// Re-encode so the queued body carries the updated age. Version and
+		// content stay pinned to the snapshot selected by RepairSet; only the
+		// transport age advances, so no version marker can meet another
+		// version's body.
+		if b, err := json.Marshal(d.data); err == nil {
+			body = b
+		}
 	}
-	body, err := json.Marshal(d.data)
+	var err error
+	if body == nil {
+		body, err = json.Marshal(d.data)
+		selected = len(body)
+	}
 	if err == nil {
 		err = n.fabric.Send(d.to, d.kind, body)
 	}
@@ -85,6 +103,10 @@ func (n *Node) writeOutbound(d outgoing) {
 		return
 	}
 	n.counters.sent.Add(1)
+	if d.repair {
+		n.repairsDelivered.Add(1)
+		n.repairBytesDelivered.Add(uint64(selected))
+	}
 }
 
 func (n *Node) sendHellos() {

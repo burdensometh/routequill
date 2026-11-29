@@ -2,13 +2,21 @@ package converge
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"routequill/lsdb"
 	"routequill/neighbor"
 )
+
+// inventoryRequest hands an operator- or test-driven inventory to the event
+// loop so sync counters stay single-goroutine.
+type inventoryRequest struct {
+	peer neighbor.RouterID
+	done chan struct{}
+}
 
 // Scope attaches a relayed advertisement to the immediate peer session. Its
 // originating router and version continue to be evaluated by the LSDB.
@@ -28,15 +36,18 @@ type InventoryFrame struct {
 }
 
 type SyncView struct {
-	InventoriesSent     uint64 `json:"inventories_sent"`
-	InventoriesReceived uint64 `json:"inventories_received"`
-	RepairsQueued       uint64 `json:"repairs_queued"`
-	StaleSession        uint64 `json:"stale_session_messages"`
-	Accepted            uint64 `json:"accepted"`
-	Duplicate           uint64 `json:"duplicate"`
-	Stale               uint64 `json:"stale"`
-	Conflict            uint64 `json:"conflict"`
-	Expired             uint64 `json:"expired"`
+	InventoriesSent      uint64 `json:"inventories_sent"`
+	InventoriesReceived  uint64 `json:"inventories_received"`
+	RepairsQueued        uint64 `json:"repairs_queued"`
+	RepairBytesQueued    uint64 `json:"repair_bytes_queued"`
+	RepairsDelivered     uint64 `json:"repairs_delivered"`
+	RepairBytesDelivered uint64 `json:"repair_bytes_delivered"`
+	StaleSession         uint64 `json:"stale_session_messages"`
+	Accepted             uint64 `json:"accepted"`
+	Duplicate            uint64 `json:"duplicate"`
+	Stale                uint64 `json:"stale"`
+	Conflict             uint64 `json:"conflict"`
+	Expired              uint64 `json:"expired"`
 }
 
 type OriginsStatus struct {
@@ -80,6 +91,8 @@ func (n *Node) count(event lsdb.Disposition) {
 }
 
 func (n *Node) copySync() {
+	n.syncCounts.RepairsDelivered = n.repairsDelivered.Load()
+	n.syncCounts.RepairBytesDelivered = n.repairBytesDelivered.Load()
 	n.syncView.Store(&OriginsStatus{Sync: n.syncCounts, Scope: n.scope()})
 }
 
@@ -90,9 +103,45 @@ func (n *Node) inventory(to neighbor.RouterID) {
 	}
 }
 
+// RequestInventory schedules an inventory on the event loop, keeping access to
+// the event-loop-owned sync counters off caller goroutines.
+func (n *Node) RequestInventory(ctx context.Context, to neighbor.RouterID) error {
+	req := inventoryRequest{peer: to, done: make(chan struct{}, 1)}
+	select {
+	case n.inventoryRequests <- req:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-n.closed:
+		return fmt.Errorf("router is closed")
+	}
+	select {
+	case <-req.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-n.closed:
+		return fmt.Errorf("router is closed")
+	}
+}
+
 func (n *Node) advertise(to neighbor.RouterID, ad lsdb.Envelope, now time.Time) bool {
 	value := AdvertisementFrame{Scope: n.scope(), Envelope: ad}
 	return n.queue(outgoing{to: to, kind: neighbor.LinkState, at: now, data: value})
+}
+
+// queueRepair accounts the exact wire payload selected by RepairSet. The body
+// is marshaled here, on the event loop, while the database view is still the
+// one the selection ran against; the outbound worker may re-encode only the
+// transport age, so an update arriving before transmission cannot splice in
+// newer content or pair another version's body with this marker.
+func (n *Node) queueRepair(to neighbor.RouterID, ad lsdb.Envelope, now time.Time) ([]byte, bool) {
+	frame := AdvertisementFrame{Scope: n.scope(), Envelope: ad}
+	body, err := json.Marshal(frame)
+	if err != nil {
+		return nil, false
+	}
+	ok := n.queue(outgoing{to: to, kind: neighbor.LinkState, at: now, data: frame, body: body, repair: true})
+	return body, ok
 }
 
 func (n *Node) syncAll() {
@@ -120,17 +169,17 @@ func (n *Node) handleInventory(p neighbor.Packet, now time.Time) error {
 		return err
 	}
 	n.syncCounts.InventoriesReceived++
-	for _, mine := range n.db.Advertisements(now) {
-		ad := mine.Advertisement
-		i, found := slices.BinarySearchFunc(frame.Watermarks, ad.Origin, func(w lsdb.Watermark, id neighbor.RouterID) int {
-			return orderID(w.Origin, id)
-		})
-		if found && ad.Version.Compare(frame.Watermarks[i].Version) <= 0 {
+	// RepairSet decides which origins lag and materializes their content in one
+	// locked database view: only missing or behind, still-live origins come back,
+	// so a nearly synchronized inventory costs just the one lagging advertisement.
+	repairs := n.db.RepairSet(frame.Watermarks, now)
+	for _, ad := range repairs {
+		body, queued := n.queueRepair(p.From, ad, now)
+		if !queued {
 			continue
 		}
-		if n.advertise(p.From, mine, now) {
-			n.syncCounts.RepairsQueued++
-		}
+		n.syncCounts.RepairsQueued++
+		n.syncCounts.RepairBytesQueued += uint64(len(body))
 	}
 	return nil
 }

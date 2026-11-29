@@ -78,6 +78,37 @@ func (db *Database) Advertisements(now time.Time) []Envelope {
 			out = append(out, e)
 		}
 	}
+	sortEnvelopes(out)
+	return out
+}
+
+// RepairSet materializes only the advertisements the receiver of an inventory
+// is missing or behind on. The version decision and the content handed back are
+// taken from the same locked database view, so an update that lands while a
+// repair is being prepared can never pair one version's watermark with another
+// version's body. Origins the peer already holds at an equal or higher
+// watermark produce nothing, and expired content is never resurrected.
+func (db *Database) RepairSet(peer []Watermark, now time.Time) []Envelope {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	known := make(map[neighbor.RouterID]Version, len(peer))
+	for _, w := range peer {
+		known[w.Origin] = w.Version
+	}
+	out := make([]Envelope, 0)
+	for origin, s := range db.slots {
+		if held, ok := known[origin]; ok && s.ad.Version.Compare(held) <= 0 {
+			continue
+		}
+		if e, ok := s.envelope(now); ok {
+			out = append(out, e)
+		}
+	}
+	sortEnvelopes(out)
+	return out
+}
+
+func sortEnvelopes(out []Envelope) {
 	slices.SortFunc(out, func(a, b Envelope) int {
 		switch {
 		case a.Advertisement.Origin < b.Advertisement.Origin:
@@ -88,7 +119,6 @@ func (db *Database) Advertisements(now time.Time) []Envelope {
 			return 0
 		}
 	})
-	return out
 }
 
 func (db *Database) ApplyOrigin(input Envelope, now time.Time) (Receipt, error) {
