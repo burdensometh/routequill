@@ -49,6 +49,7 @@ A `lab await` result requires all configured members to have active source vecto
 
 - A greeting updates a configured local neighbor session, and older incarnations or duplicate greetings do not extend it. Relayed advertisements identify the session of their immediate sender. A source publishes a complete adjacency and prefix set indexed by its own incarnation and sequence. Duplicate contents do not create another revision at that version. Source rotation and expiry retain high watermarks, so a delayed old advertisement cannot resurrect a route.
 - A graph edge exists only after both live origins claim the neighbor pair. Costs remain directed. SPF uses positive costs and keeps all equal-cost predecessor and first-hop relations. Prefix selection compares path cost plus announcement cost within the same graph view, preferring an exact local origin. Longer prefixes win during lookup. A deterministic v1 order and flow hash select a next hop from each installed ECMP vector.
+- A calculation pins one immutable graph view. When only prefix advertisements change, the directed graph fingerprint is identical, so the prior shortest-path tree is reused (`spf_reused` in the scheduler view) and only the affected networks are reselected; the result equals a cold calculation, including equal-cost first-hop ordering. Any change to a directed edge or its cost changes the graph fingerprint and forces a fresh SPF, even when the prefix set is unchanged.
 - A node calculates on a pinned graph. An obsolete result cannot publish for a newer input. FIB publication atomically replaces a complete durable image, then exposes it to readers. Each probe hop uses one installed snapshot. Other routers may still be on different generations during convergence.
 - Persistent input consists of `local-v1.json` for persistent local operations and incarnation, `events-v1.jsonl` for accepted/expired source events, and `checkpoint-v1.json` for the confirmed byte/index boundary and high-water vector. `fib-v1.json` holds a complete installed image, route differences, prefix groups and digest. On startup the node recovers the confirmed prefix and removes an unconfirmed tail before accepting new events.
 - `inspect state DIR` reads a stopped node's v1 files and checks that its FIB links to an actual confirmed source view. `inspect journal FILE` verifies an exact event log. `inspect timeline JOURNAL FROM THROUGH` shows source revisions and resulting edge changes. `inspect compare OLD NEW` distinguishes forwarding changes from a new source view for images of the same router.
@@ -58,9 +59,9 @@ A `lab await` result requires all configured members to have active source vecto
 | Package | Entry points |
 | --- | --- |
 | `neighbor` | `Load`, `ReceiveHello`, `AdvanceTime`, `OpenFabric` manage local config, sessions and framed Unix datagrams |
-| `lsdb` | `ApplyOrigin`, `Expire`, `Snapshot`, `ReplayV1` implement confirmed source state and immutable graph views |
-| `spf` | `Calculate`, `ExplainPath`, `ExplainProof` implement shortest paths and ECMP evidence |
-| `route` | `Select`, `ExplainPrefix` implement prefix selection independently of the installed table |
+| `lsdb` | `ApplyOrigin`, `Expire`, `Snapshot`, `ReplayV1`, `DiffPrefixes` implement confirmed source state and immutable graph views |
+| `spf` | `Calculate`, `Reuse`, `ExplainPath`, `ExplainProof` implement shortest paths, prefix-only tree reuse and ECMP evidence |
+| `route` | `Select`, `SelectIncremental`, `ExplainPrefix` implement full and change-scoped prefix selection independently of the installed table |
 | `fib` | `BuildPlan`, `Commit`, `Restore`, `Lookup` implement persistent forwarding and read-side matching |
 | `probe` | `ForwardOne`, `Send`, `Check` implement actual test forwarding and observation |
 | `converge` | `Open`, `Run`, `OnEvent`, `Reconcile`, `Verify` coordinate state and expose local control |

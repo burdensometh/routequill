@@ -20,6 +20,7 @@ type Path struct {
 type Stats struct {
 	Expanded int `json:"expanded_nodes"`
 	Scanned  int `json:"scanned_edges"`
+	Reused   int `json:"reused_views,omitempty"`
 }
 
 type Paths struct {
@@ -32,7 +33,6 @@ type Paths struct {
 func (p *Paths) Root() neighbor.RouterID { return p.root }
 func (p *Paths) Revision() lsdb.Revision { return p.revision }
 func (p *Paths) Stats() Stats            { return p.stats }
-
 func (p *Paths) Range(use func(Path)) {
 	ids := make([]neighbor.RouterID, 0, len(p.byRouter))
 	for id := range p.byRouter {
@@ -48,6 +48,18 @@ func (p *Paths) ExplainPath(id neighbor.RouterID) Path {
 	if path, ok := p.byRouter[id]; ok {
 		path.Predecessors = slices.Clone(path.Predecessors)
 		path.FirstHops = slices.Clone(path.FirstHops)
+		return path
+	}
+	return Path{Node: id}
+}
+
+// CachedPath returns the shortest-path entry for an origin sharing internal
+// slices. Callers must treat the result as immutable; ExplainPath remains the
+// safe choice when a private copy is needed. Route selection caches one entry
+// per origin and only reads it, which keeps a 100,000-prefix burst on one
+// origin from cloning the same first-hop slice 100,000 times.
+func (p *Paths) CachedPath(id neighbor.RouterID) Path {
+	if path, ok := p.byRouter[id]; ok {
 		return path
 	}
 	return Path{Node: id}
@@ -104,6 +116,33 @@ func Calculate(g *lsdb.GraphView, root neighbor.RouterID) (*Paths, error) {
 		})
 	}
 	return result, nil
+}
+
+// Reuse returns the previous shortest-path tree pinned to the next graph view
+// without running a new SPF. Reuse is valid only when the directed topology is
+// byte-identical: GraphHash fingerprints every node, directed edge and edge
+// cost. A prefix-only revision preserves all distances, predecessors and first
+// hops, so the old tree still describes least-cost walks on the new view. Any
+// edge change (including a cost edit) changes the hash and forces a fresh
+// Calculate, even when the advertised prefix set is unchanged.
+func Reuse(previous *Paths, next *lsdb.GraphView) (*Paths, bool) {
+	if previous == nil || next == nil || !previous.root.Valid() {
+		return nil, false
+	}
+	oldGraph := previous.revision
+	if oldGraph.GraphHash == "" || oldGraph.GraphHash != next.Revision().GraphHash {
+		return nil, false
+	}
+	if !next.Has(previous.root) {
+		return nil, false
+	}
+	reused := &Paths{
+		root:     previous.root,
+		revision: next.Revision(),
+		byRouter: previous.byRouter,
+		stats:    Stats{Expanded: previous.stats.Expanded, Scanned: previous.stats.Scanned, Reused: 1},
+	}
+	return reused, true
 }
 
 func merge(a, b []neighbor.RouterID) []neighbor.RouterID {

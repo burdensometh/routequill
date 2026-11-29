@@ -76,6 +76,7 @@ type Node struct {
 type computeResult struct {
 	calculation *Calculation
 	revision    lsdb.Revision
+	reused      bool
 	err         error
 }
 
@@ -308,7 +309,7 @@ func (n *Node) scheduleWork(ctx context.Context, live *sync.WaitGroup) {
 	go func() {
 		defer live.Done()
 		result := computeResult{revision: rev}
-		result.calculation, result.err = n.calculate(g)
+		result.calculation, result.reused, result.err = n.calculate(g)
 		select {
 		case n.work <- result:
 		case <-ctx.Done():
@@ -316,21 +317,39 @@ func (n *Node) scheduleWork(ctx context.Context, live *sync.WaitGroup) {
 	}()
 }
 
-func (n *Node) calculate(g *lsdb.GraphView) (*Calculation, error) {
+// calculate runs off the event loop goroutine, so it must not touch the
+// event-loop-owned worker state. It reports whether the result reused a prior
+// shortest-path tree instead of running a fresh SPF.
+func (n *Node) calculate(g *lsdb.GraphView) (*Calculation, bool, error) {
 	if hook := n.hooks.BeforeCalculate; hook != nil {
 		if err := hook(g.Revision()); err != nil {
-			return nil, err
+			return nil, false, err
+		}
+	}
+	previous := n.calculation.Load()
+	if previous != nil && previous.Graph.Revision().GraphHash == g.Revision().GraphHash {
+		// Prefix-only revision: the directed edges and their costs are
+		// identical, so the old shortest-path tree still proves every least-cost
+		// walk and equal-cost first hop. Reselect only the touched prefixes.
+		if paths, ok := spf.Reuse(previous.Paths, g); ok {
+			diff := lsdb.DiffPrefixes(previous.Graph, g)
+			desired, err := route.SelectIncremental(g, paths, previous.Desired, diff)
+			if err == nil {
+				return &Calculation{Graph: g, Paths: paths, Desired: desired}, true, nil
+			}
+			// A reuse mismatch is a programming error, not a data condition;
+			// fall through to a cold calculation to stay correct.
 		}
 	}
 	p, err := spf.Calculate(g, n.id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	desired, err := route.Select(g, p)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &Calculation{Graph: g, Paths: p, Desired: desired}, nil
+	return &Calculation{Graph: g, Paths: p, Desired: desired}, false, nil
 }
 
 func (n *Node) Reconcile(c *Calculation) (fib.Receipt, error) {
@@ -349,6 +368,9 @@ func (n *Node) install(result computeResult) {
 	if current != result.revision {
 		n.worker.Superseded++
 		return
+	}
+	if result.reused {
+		n.worker.SPFReused++
 	}
 	if result.err != nil {
 		n.worker.LastError = result.err.Error()

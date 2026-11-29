@@ -32,6 +32,7 @@ type SchedulerView struct {
 	Working    bool          `json:"working"`
 	Completed  lsdb.Revision `json:"completed"`
 	Runs       uint64        `json:"spf_runs"`
+	SPFReused  uint64        `json:"spf_reused"`
 	Superseded uint64        `json:"superseded"`
 	LastError  string        `json:"last_error,omitempty"`
 }
